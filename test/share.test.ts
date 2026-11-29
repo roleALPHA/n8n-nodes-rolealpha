@@ -294,3 +294,25 @@ test('node: Wait → Plan After Run ignores empty items and checks the run', asy
 	assert.deepEqual((plan.json.wake as any[]).map((w) => w.agentUuid), [A_VISUAL]);
 	await assert.rejects(new RoleAlpha().execute.call(ctxFor({ resource: 'wait', operation: 'planAfterRun', rows: [], run: { runId: '9' }, waitOptions: {} })), /Finished Run needs/);
 });
+
+test('buildShareInput leaves an undecided gate outcome ("offen") out of the prompt, a decided one stays', async () => {
+	const GATE = 'g1000000-0000-4000-8000-000000000001';
+	const gate = (ergebnis: string) =>
+		new FakeGraph(
+			{
+				[GATE]: { name: 'Approve', type: 'Value Creation', customId: 'x:gate', data: { subtype: 'gate', description: 'Decide on the draft.', ergebnis } },
+				[VISUAL]: { name: 'Visual Design', type: 'Roles', data: { subtype: 'role', accountabilities: ['Make visuals from templates'] } },
+				[A_VISUAL]: { name: 'Designer', type: 'AI Agents', data: { status: 'active' } },
+			},
+			[
+				[VISUAL, 'RESPONSIBLE_FOR', GATE],
+				[A_VISUAL, 'AGENT_FULFILLS_ROLE', VISUAL],
+			],
+		);
+	for (const open of ['offen', 'Offen', 'open']) {
+		const step = await getStep(gate(open), GATE, { resolveHolders: true, roleDetails: true });
+		assert.doesNotMatch(buildShareInput(visualBundle, step, [VISUAL]).prompt, /Result:/, open);
+	}
+	const decided = await getStep(gate('go'), GATE, { resolveHolders: true, roleDetails: true });
+	assert.match(buildShareInput(visualBundle, decided, [VISUAL]).prompt, /Result: go/);
+});

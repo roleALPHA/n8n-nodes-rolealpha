@@ -164,6 +164,13 @@ function hasActiveAgent(role: RoleRef): boolean {
  * Prepares the model call. myRoleUuids are the agent's roles that are responsible for
  * the step (Check Responsibility); without them the roles of the bundle on the step count.
  */
+/**
+ * A gate keeps its outcome in the result field. While nobody has decided yet it reads "offen" (open): a status,
+ * not a result of the step. Shown as "Result: offen" the share model took it for something still to do, so an
+ * undecided outcome is left out of the prompt; a decided one (go, kill, hold, recycle, free text) stays.
+ */
+const OPEN_OUTCOME = /^(offen|open|pending|ausstehend|-)?$/i;
+
 export function buildShareInput(bundle: ContextBundle, step: Step, myRoleUuids: string[], trigger: ShareTrigger = {}): ShareInput {
 	const onStep = new Set(step.responsibleRoles.map((r) => lower(r.uuid)));
 	const wanted = new Set((myRoleUuids.length ? myRoleUuids : Array.from(onStep)).map(lower));
@@ -186,7 +193,7 @@ export function buildShareInput(bundle: ContextBundle, step: Step, myRoleUuids: 
 
 	const lines = ['# Step', `${step.name}${step.customId ? ` [${step.customId}]` : ''}`, `Description: ${step.description || '-'}`];
 	if (step.criteria) lines.push(`Criteria: ${step.criteria}`);
-	if (step.result) lines.push(`Result: ${step.result}`);
+	if (step.result && !OPEN_OUTCOME.test(step.result.trim())) lines.push(`Result: ${step.result}`);
 
 	lines.push('', '# Other roles responsible for this step (id: name)');
 	if (otherRoles.length === 0) lines.push('none');
