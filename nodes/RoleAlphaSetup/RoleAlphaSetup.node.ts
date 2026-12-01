@@ -129,7 +129,7 @@ export class RoleAlphaSetup implements INodeType {
 						name: 'activate',
 						type: 'boolean',
 						default: true,
-						description: 'Whether to activate the workflows after setting them up',
+						description: 'Whether to activate the workflows that start by themselves (schedules, webhooks). Sub-workflows called by other workflows are always activated.',
 					},
 					{
 						displayName: 'Adopt Existing',
