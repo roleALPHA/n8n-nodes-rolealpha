@@ -1,128 +1,123 @@
-# Roadmap: n8n adapts to roleALPHA by itself
+# Roadmap: n8n follows roleALPHA, along the whole chain
 
-**Goal.** When something changes in roleALPHA, n8n follows without anybody doing much. Roles,
-value streams, objectives and contexts are the means. The measure is simple: *how much manual
-work is left after a change in the model?*
+**Goal.** When something changes in roleALPHA, n8n follows without anybody doing much, and
+the **whole chain** of a value stream stays executable: from what starts it, through every
+step, hand-over and decision, to its last step. The measure: *how much manual work is left
+after a change in the model, and is every step of the chain still covered?*
 
-## Where a change goes today
+## What "the chain" is
 
-| Path | What happens | Manual work |
+A value stream in roleALPHA is a chain of steps (`HAS_SUBPROCESS`, ordered by `DEPENDS_ON`).
+For n8n, every link of the chain has four parts:
+
+| Part | Question | In roleALPHA today | In n8n today |
+|---|---|---|---|
+| **Entry** | What starts the step? | `frequency` only | Scheduler (frequency), the table *Agent Event Routes* (collection + status → step) and special workflows |
+| **Executor** | Who does it? | Responsible role and who fills it, deciding role for a gate | Runner (agents), Teams card (people) |
+| **Exit** | When is it done, what does it leave behind? | – | The status the agent or the card sets on the record |
+| **Next** | Where does it go on? | `DEPENDS_ON`; gate outcomes only as text in the criteria | Implicit: the exit status of one step is the entry status of the next |
+
+So today the chain lives in four places: the order in roleALPHA, the status values in
+Directus, the rows of the route table, and special workflows built by hand. Adaptation breaks
+where these drift apart, and nobody sees it until a record gets stuck.
+
+**Example: Pressearbeit** (roleALPHA GmbH, 1 December 2026)
+
+| Step | Entry in n8n | Gap |
 |---|---|---|
-| **A: run time** | The runner reads holders, deciders, RACI, policies, duties and agent status on every run. The generic scheduler starts every step with a `frequency`. | none |
-| **B: rule** | Propose decides clear cases without a model (`own_step`, `draft_waiting`, `decision`, `grouping`, `scheduled`, `retired`). Most of them mean: no workflow needed. | none |
-| **C: model and approval** | Everything else: a model or a template proposes, the proposal becomes an inactive draft, a person approves it by link. | one click per change, and more |
-
-Manual work is left in these places:
-
-1. **Every change on path C needs a separate approval**, even a fixed template or a pure
-   deactivation, where a mistake does little harm and is easy to undo.
-2. **Event-driven steps:** which event of which system starts which step lives in the event
-   router in n8n, not in roleALPHA. Every new step means a webhook workflow and a sender set up
-   in the other system.
-3. **Hand-overs between the steps of a value stream:** Wait wakes only within one step. That
-   step B follows step A (`DEPENDS_ON`) does not start a run. Gate outcomes
-   (`DEPENDS_ON.ausgang`: go, hold, recycle, kill) are not read.
-4. **Systems and credentials:** which systems a step uses is known in roleALPHA
-   (`SUPPORTED_BY`, process → EA application) but not read.
-5. **Contexts:** a new site or customer as a replicate (`isReplikat`, `assignedAgentUuids`,
-   `supplements`) is not read.
-6. **Feedback:** whoever changes roleALPHA does not see there what n8n made of it. Missing
-   details come by e-mail instead of where they are filled in.
-7. **Delay:** the feed is polled every 15 minutes.
+| PR: Themenfindung (event-driven) | none (the old workflow *Marketing: PR – Themenfindung* is inactive) | no entry |
+| PR: Pressemitteilung | `mk_pressemitteilungen` / `entwurf` → run | – |
+| PR: Brand-Review | `mk_pressemitteilungen` / `review` → run | – |
+| PR: Freigabe (gate) | `mk_pressemitteilungen` / `zur_freigabe` → card | outcomes go, recycle, kill and hold are only text in the criteria, with no `DEPENDS_ON.ausgang` and no recycle edge back to *PR: Pressemitteilung* |
+| PR: Versand | no route; the hand-built workflow *Marketing: PR – Versand* is not bound to the step | not bound |
+| PR: Resonanz (weekly) | Scheduler by frequency | – |
 
 ## Principle
 
-- **Move as much as possible onto path A.** A workflow then only describes the edge to
-  technology (trigger, system), never the organisation.
-- **Release what is left by risk, not across the board** (lessons from the Paperclip
-  connector, and the autonomy levels of the company skill *KI-Agenten in der Organisation*):
-  - narrowing is fast;
-  - deterministic widening runs by itself, with an undo link;
-  - only free model answers, code and new credentials need a click first.
-- **The autonomy level lives in roleALPHA**, so it follows the model too.
+- **roleALPHA is the one description of the chain.** n8n runs only generic parts (router,
+  runner, scheduler, cards) and adapters to systems. Who, what, in which order and with which
+  outcome is read from roleALPHA.
+- **A chain check proves coverage.** After every change and every night, a check without a
+  model compares the chain in roleALPHA with what n8n can run, and names each gap per step.
+- **Gaps are closed by themselves where it is safe, otherwise handed on.**
+  - Deterministic fixes (a route from the model, a card for a gate, deactivating a retired
+    step) run under the autonomy level of the value stream (phase 1).
+  - The rest goes as a task with the list of gaps to the agent of the role responsible for
+    the workflows. Today that agent works in Paperclip and is approved by Teams card.
+  - The task is done when the check is green.
 
-## Phase 1: release by risk instead of one click per change (0.14.0)
+## Phase 1: release by risk (0.14.0, PR #15, done)
 
-Needs no change in roleALPHA.
+- **The autonomy level lives in roleALPHA:** a policy `automation:autonomie-<n>` that
+  `APPLIES_TO` a value stream holds for everything below it.
+- **What runs by itself:** at level 3 deactivations and ready templates, at level 4 also free
+  model answers. Code and missing credentials always wait for approval.
+- **Safety net:** an undo record and a signed undo link before every change, one digest per
+  run, and limits per run.
+- **Still to do:** the live loop no longer uses the builder's mail path. It goes: change →
+  Paperclip agent → Teams card → *Freigegebene Workflow-Entwürfe anwenden*. Autonomy and undo
+  have to be wired into that loop: drafts of an allowed class are applied there without a
+  card, with an undo button on the card.
 
-- **Autonomy level from roleALPHA.**
-  - Source: a policy with custom ID `automation:autonomie-<1..4>` (prefix configurable) that
-    `APPLIES_TO` a process or value stream.
-  - Inheritance: down `HAS_SUBPROCESS`. The nearest level up the tree wins; within one level,
-    the lowest.
-  - Not counted: a policy that is draft, retired, archived or inactive.
-  - Fallback: without a readable policy nothing runs by itself, exactly as today.
-- **Risk class of every checked proposal**, and the level from which it runs without a click
-  (the levels follow the skill: 3 = clearly defined actions under watch, 4 = acts within
-  limits):
+## Phase 2: the chain check (no change in roleALPHA needed)
 
-  | Class | When | Applied by itself from level |
-  |---|---|---|
-  | `narrowing` | Deactivation | 3 |
-  | `template` | A `schedule` or `event` template, no Code node, every credential known | 3 |
-  | `model` | A free model answer without code, every credential known | 4 |
-  | `code` | New or changed Code nodes | never |
-  | `new_credential` | A credential was left out and still has to be set | never |
+- **Responsibility: Get Value Stream.** Reads the tree along `HAS_SUBPROCESS`: order, gates
+  with their outcome edges, responsible and deciding roles with who fills them, systems
+  (`SUPPORTED_BY`), frequency and status.
+- **Workflow Builder: Check Chain.** Compares that tree with what n8n runs: route rows,
+  frequency and scheduler, cards, managed workflows, and other workflows that name the step.
+  The gaps it finds, per step:
+  - no entry: no frequency, no route, no hand-over;
+  - no executor: no active agent and no person with an address in the responsible role;
+  - a gate without a deciding person, without a card route, or with outcomes that are not
+    modelled as edges;
+  - a route to a step that is unknown, retired or of another value stream;
+  - a step served only by a workflow nobody bound to it;
+  - a hand-over that cannot be checked yet (see phase 3).
+- **Where the result goes:**
+  - after every *Detect Changes*, for the value streams it touches;
+  - nightly for all;
+  - as the task text for the Paperclip agent, whose task is done when the check is green;
+  - as a short report to the owner (`OWNS`) or the accountable role of the value stream.
+- **Rules fill what is clear without a model:** route rows for gates (card) and for steps whose
+  entry is known; deactivation of routes to retired steps. They run under phase 1.
 
-- **Guard rails:**
-  - at most `maxAutoChangesPerPass` (default 3) per run;
-  - a run in which any proposal failed to read applies nothing by itself;
-  - every applied change keeps its hash.
-- **Undo.**
-  - Every change applied by itself leaves an inactive undo record (tag `rolealpha-backup`).
-  - **Undo** restores the state before, only while the workflow still has the hash it got at
-    apply.
-  - The undo link is a signed one-time token like the approval link. Whether the person may
-    decide is checked when they confirm.
-- **Digest:** one mail per run to each person who decides on the governing step. It lists what
-  was applied by itself (with undo links) and what waits for approval (with approve and reject
-  links).
+## Phase 3: entry and exit in roleALPHA
 
-## Phase 2: events from the model, not from the router
+- **[rA-app]** The relationship `SUPPORTED_BY` (step → EA application) gets the attributes
+  `eingang` (what of this system starts the step, e.g. `mk_pressemitteilungen:entwurf`) and
+  `ausgang` (what the step leaves when done, e.g. `mk_pressemitteilungen:review`).
+- **Model data, no code:** gate outcomes go onto `DEPENDS_ON.ausgang`, an attribute that
+  already exists (go → Versand, recycle → Pressemitteilung). The attribute is there today; only
+  the edges are missing.
+- **Then:**
+  - the router reads its routes from roleALPHA (**Find Steps by Trigger**), and the route table
+    becomes a cache;
+  - the check can prove every hand-over (`ausgang` of a step = `eingang` of its successor);
+  - a new or reordered step needs no n8n change at all.
 
-- **[rA-app]** The relationship `SUPPORTED_BY` (process → EA application) gets an attribute
-  `ausloeser`, e.g. `ticket.status=closed`: this system starts the step on this event.
-- **Responsibility: Find Steps by Trigger** (system, event) returns the steps and their active
-  agents, read at run time. The generic event router needs no mapping table any more.
-- **New builder rule `event_routed`:** the step has a trigger and the application a sender, so
-  no workflow is needed, like `scheduled`.
-- **Senders per system instead of per step:** a table EA application → sender and credential
-  in the settings.
+## Phase 4: hand-overs that are not a status
 
-## Phase 3: value streams at run time
+- **Wake the successors:** for steps without a record status (reports, research, a
+  scheduler-driven step that leads to another), *Wait: Plan After Run* wakes the agents of the
+  successors along `DEPENDS_ON`.
+- **Gate routing:** after a gate, the decided outcome picks the edge with the matching
+  `ausgang`.
 
-- **Wake the successors:** Wait: Plan After Run wakes the agents of the successor steps
-  (`DEPENDS_ON`, incoming) after a run that closes its step. It reuses the leases and claims
-  of `lib/waits.ts`.
-- **Gate routing:** after a gate, the approved `ergebnis` picks the successor edge with the
-  matching `ausgang`.
-- **New builder rule `handover`:** the step is reached by a hand-over and needs no trigger of
-  its own. New, reordered or removed steps in a value stream then need no workflow change.
-- **Get Value Stream:** the tree along `HAS_SUBPROCESS` with order, roles, agents and coverage.
-  It serves as context for the builder and as a coverage report for the owner (`OWNS`).
+## Phase 5: systems, contexts, objectives and limits at run time
 
-## Phase 4: systems, contexts, objectives and limits at run time
+- **Systems:** credentials and the data tool follow `SUPPORTED_BY`.
+- **Contexts:** replicates (`assignedAgentUuids`, `supplements`) decide who runs the step in
+  which context.
+- **Objectives:** `CONTRIBUTES_TO` and `CASCADING` form a prompt section of their own.
+- **Decision limits:** `DECIDES_ON.limitAmount` is honoured by Check Approver.
 
-- **Systems:** credentials and the data tool of a run follow `SUPPORTED_BY` of the step. A new
-  system on a step changes no workflow.
-- **Replicates:** an optional `contextUuid` on the runner says who fills the role in that
-  context (`assignedAgentUuids`, `assignedPersonUuids`). `supplements` go into the prompt, and
-  memory and knowledge get `scope: context`. A new context needs no workflow.
-- **Objectives:** `CONTRIBUTES_TO` and `CASCADING` of the step and its roles become a prompt
-  section of their own, below the policies. A changed objective counts from the next run.
-- **Decision limits:** Check Approver honours `DECIDES_ON.limitAmount` and `limitCurrency`. An
-  amount above the limit goes to the role above.
+## Phase 6: the state of the chain in roleALPHA
 
-## Phase 5: feedback into the model, and faster
-
-- **Missing details as drafts in roleALPHA:** when a step lacks a custom ID, trigger or system,
-  the builder proposes it as a draft in roleALPHA, where people approve anyway, instead of
-  sending a mail.
-- **[rA-app]** The automation state of each step is visible in roleALPHA: "automated by", with
-  a link to the workflow and its state (run time, template, draft waiting).
-- **[rA-app]** A tenant-wide webhook for model changes replaces polling. Detect Changes stays
-  as the fallback.
-- **Later:** the run-time abilities of phases 3 and 4 move into a shared core
-  `@rolealpha/agent-core` for n8n, the Paperclip connector and claude-runner.
+- **[rA-app]** Each step shows in roleALPHA whether its chain link is covered ("automated by",
+  with gaps), so whoever changes the model sees the effect there.
+- **[rA-app]** A tenant webhook for model changes replaces polling.
+- **Later:** a shared core `@rolealpha/agent-core` for n8n, the Paperclip connector and
+  claude-runner.
 
 Points marked **[rA-app]** need a change in roleALPHA itself and are planned there.
