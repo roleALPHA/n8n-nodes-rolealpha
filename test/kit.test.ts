@@ -149,8 +149,32 @@ test('What is missing is named: tables, kit workflows it calls, credentials', ()
 	assert.deepEqual(made.missingTables.sort(), tablesOf('runner').sort());
 	assert.deepEqual(made.missingWorkflows.sort(), ['roleALPHA: Draft', 'roleALPHA: Read', 'roleALPHA: Remember']);
 	assert.deepEqual(made.missing, ['anthropicApi']);
-	assert.deepEqual(tablesOf('runner').sort(), ['roleALPHA Last Runs', 'roleALPHA Memory', 'roleALPHA Routes', 'roleALPHA Settings', 'roleALPHA Share Cache', 'roleALPHA Waits']);
+	assert.deepEqual(tablesOf('runner').sort(), ['roleALPHA Knowledge', 'roleALPHA Last Runs', 'roleALPHA Memory', 'roleALPHA Routes', 'roleALPHA Settings', 'roleALPHA Share Cache', 'roleALPHA Waits']);
+	assert.deepEqual(tablesOf('remember').sort(), ['roleALPHA Knowledge', 'roleALPHA Memory']);
+	assert.deepEqual(tablesOf('usage'), ['roleALPHA Prices']);
 	assert.deepEqual(tablesOf('chains'), [], 'chains brings its route table from outside');
+});
+
+test('Every read of a table goes on when the table is empty', () => {
+	for (const part of KIT_PARTS) {
+		for (const n of kitWorkflow(part, cfg(), refsAll).workflow.nodes) {
+			if (n.type === 'n8n-nodes-base.dataTable' && (n.parameters as any).operation === 'get') assert.equal((n as any).alwaysOutputData, true, `${part}: ${n.name}`);
+		}
+	}
+});
+
+test('Decisions go by mail, or to the organisation\'s own workflow (e.g. chat cards)', () => {
+	const mail = kitWorkflow('router', cfg(), refsAll).workflow;
+	assert.ok(node(mail, 'Ask to Decide'));
+	assert.deepEqual(targets(mail, 'Who Decides'), ['Deciding Roles']);
+	const cards = kitWorkflow('router', cfg({ decisionWorkflow: { id: 'w-cards', name: 'Teams: Ask to Decide', description: '', inputs: ['stepCustomId', 'keys', 'deciders', 'thread'] } }), refsAll).workflow;
+	for (const gone of ['Deciding Roles', 'Persons', 'Has an Address?', 'Ask to Decide']) assert.equal(node(cards, gone), undefined, gone);
+	assert.deepEqual(targets(cards, 'Who Decides'), ['Hand Over Decision']);
+	const hand = node(cards, 'Hand Over Decision').parameters;
+	assert.equal(hand.workflowId.value, 'w-cards');
+	assert.deepEqual(Object.keys(hand.workflowInputs.value), ['stepCustomId', 'keys', 'deciders', 'thread']);
+	assert.equal(hand.workflowInputs.value.thread, '', 'an input the router does not know stays empty');
+	assert.match(hand.workflowInputs.value.deciders, /persons/);
 });
 
 test('Without a route table the check knows no routes; without the chain workflow nothing calls it', () => {

@@ -1,0 +1,189 @@
+{
+  "name": "roleALPHA: Usage",
+  "nodes": [
+    {
+      "id": "74a62b94-743f-5990-8efd-7e1f9942638b",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        -460
+      ],
+      "parameters": {
+        "content": "## roleALPHA: Usage\nEvery 15 minutes: what the finished runs of **roleALPHA: Runner** consumed, read from their executions (tokens of every model call), goes to roleALPHA with **Report Usage**, for the budget of the agent. Report Usage uses the function account, so the run that used the budget up is still counted.\n\nPrices come from the table **roleALPHA Prices** (one row per model: `model`, `input`, `output`, `cacheRead`, `cacheWrite` per million tokens, `currency`, `asOf`). A model without a row is reported with tokens only and counts as without a price in roleALPHA. The first run starts now and counts nothing from before.",
+        "width": 640,
+        "height": 300
+      }
+    },
+    {
+      "id": "d5fad17c-fd42-5c70-8884-1ba0d7eed8d3",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "e1e7af81-db9a-5487-8d08-602e5de24873",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1f6d68a2-5f06-52d1-8a64-cc8004bf4ee6",
+              "name": "organisation",
+              "value": "Your organisation",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8ea7a5ef-a887-547f-8d8d-11eaa4f43deb",
+      "name": "Prices",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Prices"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "919b8840-659d-58f5-8519-4f5ea55f7a75",
+      "name": "Collect Run Usage",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlphaWorkflowBuilder",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "operation": "collectRunUsage",
+        "usageRunner": "roleALPHA: Runner",
+        "usageMax": 100
+      },
+      "executeOnce": true,
+      "credentials": {
+        "n8nApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "dab4f5e5-10f8-5552-8d40-1dec8edd829d",
+      "name": "Report Usage",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "resource": "agent",
+        "operation": "reportUsage",
+        "endpointUrl": "https://rolealpha.app/api/mcp",
+        "organisation": "={{ $('Settings').first().json.organisation }}",
+        "runAgentUuid": "={{ $json.agentUuid }}",
+        "runId": "={{ $json.runId }}",
+        "usageModel": "={{ $json.model }}",
+        "usageInputTokens": "={{ $json.inputTokens }}",
+        "usageOutputTokens": "={{ $json.outputTokens }}",
+        "priceRows": "={{ JSON.stringify($('Prices').all().map(i => i.json).filter(r => r && r.model)) }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Prices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prices": {
+      "main": [
+        [
+          {
+            "node": "Collect Run Usage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Run Usage": {
+      "main": [
+        [
+          {
+            "node": "Report Usage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

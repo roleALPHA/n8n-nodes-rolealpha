@@ -69,7 +69,7 @@
         "request": "={{ JSON.stringify({ fact: $json.fact, role: $json.role, scope: $json.scope, topic: $json.topic, forget: $json.forget }) }}",
         "settingRows": "={{ $json.settingRows }}",
         "memoryPolicy": {},
-        "knowledgePages": false,
+        "knowledgePages": true,
         "knowledgeOptions": {}
       },
       "id": "c5d6d8ee-bc7f-4fcd-9f04-0d4a319fbfe8",
@@ -258,6 +258,322 @@
         1568,
         192
       ]
+    },
+    {
+      "id": "17e4d8d1-0929-53bb-879a-1d754ae09456",
+      "name": "To Page?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1340,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.target === 'page' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5a3af43c-7b09-5b56-8cb7-768be573b87f",
+      "name": "Get Page",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1560,
+        -200
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Knowledge"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "path",
+              "condition": "eq",
+              "keyValue": "={{ $('Check Write').first().json.page.path }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "d7c8444e-a5b7-5979-82aa-49e8481b4f5d",
+      "name": "Write Page",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        -200
+      ],
+      "parameters": {
+        "resource": "memory",
+        "operation": "writePage",
+        "write": "={{ JSON.stringify($('Check Write').first().json) }}",
+        "page": "={{ $json.path ? JSON.stringify({ path: $json.path, content: $json.content, version: $json.version }) : '' }}",
+        "settingRows": "={{ $('Tool Call').first().json.settingRows }}",
+        "knowledgeOptions": {}
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "d5153b1c-eac5-5814-8234-60db52017c5d",
+      "name": "Written?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2000,
+        -200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1c2c0c9b-f185-5bcf-8f07-d8417cfa28d3",
+      "name": "New Page?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2220,
+        -200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.created === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "713749e2-2aa1-56a9-8c44-b9281d289f59",
+      "name": "Insert Page",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2440,
+        -320
+      ],
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Knowledge"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "path": "={{ $json.path }}",
+            "entity": "={{ $('Check Write').first().json.page.entity }}",
+            "uuid": "={{ $('Check Write').first().json.page.uuid }}",
+            "name": "={{ $('Check Write').first().json.page.name }}",
+            "content": "={{ $json.content }}",
+            "version": "={{ $json.nextVersion }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "path",
+              "displayName": "path",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "entity",
+              "displayName": "entity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "uuid",
+              "displayName": "uuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "content",
+              "displayName": "content",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "version",
+              "displayName": "version",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      }
+    },
+    {
+      "id": "a8e60763-2e65-58d6-8b4c-79a8a1d3e008",
+      "name": "Update Page",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2440,
+        -120
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Knowledge"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "path",
+              "condition": "eq",
+              "keyValue": "={{ $json.path }}"
+            },
+            {
+              "keyName": "version",
+              "condition": "eq",
+              "keyValue": "={{ $json.baseVersion }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "content": "={{ $json.content }}",
+            "version": "={{ $json.nextVersion }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "content",
+              "displayName": "content",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "version",
+              "displayName": "version",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "53443877-905b-5f57-8d01-570f4960452d",
+      "name": "Page Kept",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2660,
+        -200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// What the model hears back. No row written means the page changed meanwhile: nothing is lost, remember again.\nconst w = $('Write Page').first().json;\nconst cw = $('Check Write').first().json;\nconst row = $input.first() ? $input.first().json : {};\nif (!row || (row.id === undefined && !row.path)) return [{ json: { ok: false, error: 'The page changed while this fact was written. Remember it again.' } }];\nconst where = (cw.page.entity === 'circle' ? 'the page of the circle ' : 'the page of the role ') + cw.page.name;\nconst result = w.section === 'forgotten' ? 'The topic is forgotten on ' + where + '.'\n  : w.section === 'proposals' ? 'This reads as a rule: kept as a proposal for roleALPHA on ' + where + ', not as knowledge.'\n  : 'Kept on ' + where + ' for later runs; people can read and correct it there.';\nreturn [{ json: { ok: true, topic: cw.entry ? cw.entry.topic : '', result: result } }];"
+      }
     }
   ],
   "connections": {
@@ -287,7 +603,7 @@
       "main": [
         [
           {
-            "node": "Add Fact",
+            "node": "To Page?",
             "type": "main",
             "index": 0
           }
@@ -306,6 +622,104 @@
         [
           {
             "node": "Kept",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "To Page?": {
+      "main": [
+        [
+          {
+            "node": "Get Page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Add Fact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Page": {
+      "main": [
+        [
+          {
+            "node": "Write Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Page": {
+      "main": [
+        [
+          {
+            "node": "Written?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Written?": {
+      "main": [
+        [
+          {
+            "node": "New Page?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Not Kept",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New Page?": {
+      "main": [
+        [
+          {
+            "node": "Insert Page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Page": {
+      "main": [
+        [
+          {
+            "node": "Page Kept",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Page": {
+      "main": [
+        [
+          {
+            "node": "Page Kept",
             "type": "main",
             "index": 0
           }

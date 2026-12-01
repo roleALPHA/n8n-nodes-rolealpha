@@ -969,6 +969,22 @@ export class N8nApi {
 		await this.request('POST', `/workflows/${encodeURIComponent(id)}/deactivate`);
 	}
 
+	/** Executions of a workflow, newest first. */
+	async listExecutions(q: { workflowId: string; includeData?: boolean; limit?: number }): Promise<Array<Record<string, any>>> {
+		const out: Array<Record<string, any>> = [];
+		let cursor: string | undefined;
+		const want = Math.max(1, q.limit ?? 100);
+		for (let page = 0; page < 20 && out.length < want; page++) {
+			const qs: Record<string, string | number> = { workflowId: q.workflowId, includeData: q.includeData ? 'true' : 'false', limit: Math.min(100, want - out.length) };
+			if (cursor) qs.cursor = cursor;
+			const res = obj(await this.request('GET', '/executions', undefined, qs));
+			out.push(...((Array.isArray(res.data) ? res.data : []) as Array<Record<string, any>>));
+			cursor = typeof res.nextCursor === 'string' && res.nextCursor !== '' ? res.nextCursor : undefined;
+			if (!cursor) break;
+		}
+		return out;
+	}
+
 	/** All data tables of the instance (id and name). */
 	async listDataTables(): Promise<Array<{ id: string; name: string }>> {
 		const out: Array<{ id: string; name: string }> = [];

@@ -19,6 +19,7 @@ import runnerTemplate from '../examples/agent-runner.json';
 import schedulerTemplate from '../examples/agent-scheduler.json';
 import routerTemplate from '../examples/event-router.json';
 import housekeepingTemplate from '../examples/housekeeping.json';
+import usageTemplate from '../examples/usage.json';
 import chainsTemplate from '../examples/check-the-chains.json';
 import approveTemplate from '../examples/approve-workflow-drafts.json';
 import followTemplate from '../examples/workflows-follow-the-organisation.json';
@@ -30,7 +31,7 @@ export const APPROVAL_PATH = 'rolealpha-workflow-approval';
 export const EVENT_PATH = 'rolealpha-event';
 
 /** In the order they are set up: a workflow comes after those it calls. */
-export const KIT_PARTS = ['read', 'draft', 'remember', 'runner', 'scheduler', 'router', 'housekeeping', 'chains', 'approve', 'follow'] as const;
+export const KIT_PARTS = ['read', 'draft', 'remember', 'runner', 'scheduler', 'router', 'housekeeping', 'usage', 'chains', 'approve', 'follow'] as const;
 export type KitPart = (typeof KIT_PARTS)[number];
 
 const TEMPLATES: Record<KitPart, N8nWorkflow> = {
@@ -41,6 +42,7 @@ const TEMPLATES: Record<KitPart, N8nWorkflow> = {
 	scheduler: schedulerTemplate as unknown as N8nWorkflow,
 	router: routerTemplate as unknown as N8nWorkflow,
 	housekeeping: housekeepingTemplate as unknown as N8nWorkflow,
+	usage: usageTemplate as unknown as N8nWorkflow,
 	chains: chainsTemplate as unknown as N8nWorkflow,
 	approve: approveTemplate as unknown as N8nWorkflow,
 	follow: followTemplate as unknown as N8nWorkflow,
@@ -61,6 +63,8 @@ export const KIT_TABLES: Record<string, Column[]> = {
 	'roleALPHA Last Runs': [...text('agent_uuid', 'step_uuid', 'last_run_at', 'execution_id'), num('failures'), ...text('failed_at', 'previous_run_at')],
 	'roleALPHA Memory': text('role_uuid', 'step_uuid', 'record_keys', 'topic', 'fact', 'agent_uuid', 'run_id', 'at', 'expires_at'),
 	'roleALPHA Routes': text('source', 'state', 'step', 'action'),
+	'roleALPHA Knowledge': [...text('path', 'entity', 'uuid', 'name', 'content'), num('version')],
+	'roleALPHA Prices': [...text('model'), num('input'), num('output'), num('cacheRead'), num('cacheWrite'), ...text('currency', 'asOf')],
 };
 
 export interface Credential {
@@ -99,6 +103,11 @@ export interface KitConfig {
 	tables?: Record<string, string>;
 	/** The organisation's own workflows the runner offers as tools. */
 	agentTools?: AgentTool[];
+	/**
+	 * A workflow of the organisation's own that asks the people deciding on a step, e.g. with chat
+	 * cards. Without one the event router asks them by mail.
+	 */
+	decisionWorkflow?: AgentTool | null;
 	/** Cron of the daily chain check. */
 	chainSchedule: string;
 	version: string;
@@ -229,6 +238,50 @@ function addAgentTools(wf: N8nWorkflow, tools: AgentTool[]): void {
 	});
 }
 
+/** What a decision workflow can get, by the name of its input. */
+const DECISION_CONTEXT: Record<string, string> = {
+	stepCustomId: "={{ $('Matching Steps').item.json.stepCustomId }}",
+	stepUuid: '={{ $json.stepUuid }}',
+	event: "={{ $('Normalize Event').first().json.event }}",
+	source: "={{ $('Normalize Event').first().json.source }}",
+	state: "={{ $('Normalize Event').first().json.state }}",
+	keys: "={{ ($('Normalize Event').first().json.keys || []).join(',') }}",
+	deciders: '={{ JSON.stringify(($json.roles || []).map(r => ({ role: r.name, roleUuid: r.uuid, persons: ((r.holders || {}).persons || []).map(p => ({ name: p.name, email: p.email })) }))) }}',
+	basis: '={{ $json.basis }}',
+	organisation: "={{ $('Settings').first().json.organisation }}",
+	language: "={{ $('Settings').first().json.language }}",
+};
+
+/** Decisions go to the organisation's own workflow (e.g. chat cards) instead of a mail. */
+function handOverDecisions(wf: N8nWorkflow, target: AgentTool): void {
+	const MAIL = ['Deciding Roles', 'Persons', 'Has an Address?', 'Ask to Decide'];
+	const who = byName(wf, 'Who Decides');
+	if (!who) return;
+	wf.nodes = wf.nodes.filter((n) => !MAIL.includes(n.name));
+	for (const name of MAIL) delete wf.connections[name];
+	wf.nodes.push({
+		name: 'Hand Over Decision',
+		type: 'n8n-nodes-base.executeWorkflow',
+		typeVersion: 1.3,
+		position: [who.position[0] + 220, who.position[1]],
+		parameters: {
+			mode: 'each',
+			source: 'database',
+			workflowId: { __rl: true, mode: 'id', value: target.id, cachedResultName: target.name },
+			workflowInputs: {
+				mappingMode: 'defineBelow',
+				value: Object.fromEntries(target.inputs.map((input) => [input, DECISION_CONTEXT[input] ?? ''])),
+				matchingColumns: [],
+				schema: target.inputs.map((input) => ({ id: input, displayName: input, required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: true })),
+				attemptToConvertTypes: false,
+				convertFieldsToString: true,
+			},
+			options: { waitForSubWorkflow: false },
+		},
+	});
+	wf.connections['Who Decides'] = { main: [[{ node: 'Hand Over Decision', type: 'main', index: 0 }]] };
+}
+
 export interface KitWorkflow {
 	workflow: N8nWorkflow;
 	/** Credential types the workflow needs and Setup was not given. */
@@ -265,6 +318,8 @@ export function kitWorkflow(part: KitPart, cfg: KitConfig, refs: Record<string, 
 
 	for (const n of [...wf.nodes]) {
 		const p = params(n);
+		// A read of an empty table still goes on: n8n would end the run there without a word.
+		if (n.type === 'n8n-nodes-base.dataTable' && p.operation === 'get') (n as N8nNode & { alwaysOutputData?: boolean }).alwaysOutputData = true;
 		// The roleALPHA endpoint, where a node names it plainly (an expression reads Settings).
 		if (/rolealpha\.roleAlpha(WorkflowBuilder)?$/.test(n.type) && typeof p.endpointUrl === 'string' && !p.endpointUrl.startsWith('=')) p.endpointUrl = cfg.endpointUrl;
 		// The kit's tables, by name.
@@ -296,6 +351,7 @@ export function kitWorkflow(part: KitPart, cfg: KitConfig, refs: Record<string, 
 	}
 
 	if (part === 'runner') addAgentTools(wf, cfg.agentTools ?? []);
+	if (part === 'router' && cfg.decisionWorkflow) handOverDecisions(wf, cfg.decisionWorkflow);
 	if (part === 'follow') {
 		const p = params(byName(wf, 'Propose'));
 		const runner = cfg.runnerWorkflow || (refs[KIT_NAMES.runner] ? KIT_NAMES.runner : '');

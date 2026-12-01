@@ -11,7 +11,7 @@
         -520
       ],
       "parameters": {
-        "content": "## roleALPHA: Runner\nRuns one agent on one step, started by the scheduler, the event router, a woken wait or a person (inputs `agentUuid`, `stepUuid` or `stepCustomId`, `triggerType`, `event`).\n\n**Start Run** swaps the account token for a run token of the agent: everything after that sees exactly what the agent may see, and a paused agent or one over budget does not run. **Get Context** and **Check Responsibility** fail closed. **Share** asks the model which tasks of the step belong to the agent's roles; **Check Share** keeps only real accountabilities. The agent works with the tools `rolealpha_read`, `rolealpha_draft` (only if its capabilities name drafts), `remember` and `wait_for`, plus the tools of your own workflows that Setup attached (**Agent Tools**). **Plan After Run** records the result, wakes agents waiting for it and releases the lease.\n\nTables: roleALPHA Waits, Settings, Share Cache, Memory, Routes, Last Runs. Limits come from roleALPHA Settings.",
+        "content": "## roleALPHA: Runner\nRuns one agent on one step, started by the scheduler, the event router, a woken wait or a person (inputs `agentUuid`, `stepUuid` or `stepCustomId`, `triggerType`, `event`).\n\n**Start Run** swaps the account token for a run token of the agent: everything after that sees exactly what the agent may see, and a paused agent or one over budget does not run. **Get Context** and **Check Responsibility** fail closed. **Share** asks the model which tasks of the step belong to the agent's roles; **Check Share** keeps only real accountabilities. The agent works with the tools `rolealpha_read`, `rolealpha_draft` (only if its capabilities name drafts), `remember` and `wait_for`, plus the tools of your own workflows that Setup attached (**Agent Tools**). **Plan After Run** records the result, wakes agents waiting for it and releases the lease.\n\nKnowledge pages of the agent's roles and circles (table roleALPHA Knowledge) go into the prompt after the binding parts. Tables: roleALPHA Waits, Settings, Share Cache, Memory, Knowledge, Routes, Last Runs. Limits come from roleALPHA Settings.",
         "width": 660,
         "height": 380
       }
@@ -1850,7 +1850,7 @@
         "share": "={{ JSON.stringify($('Check Share').first().json) }}",
         "extraRules": "={{ $json.extraRules }}",
         "memory": "={{ JSON.stringify($('Select Memory').first().json) }}",
-        "knowledge": "[]"
+        "knowledge": "={{ JSON.stringify(($('Select Pages').first().json || {}).knowledge || []) }}"
       },
       "id": "daa1e418-8233-418c-91b4-b669afee379a",
       "name": "Build Prompt",
@@ -2041,7 +2041,7 @@
     },
     {
       "parameters": {
-        "description": "Remember one short fact for one of your roles, so later runs know it. Kept at once, without approval. fact: one fact, under 500 characters, no names of persons, contact data or secrets. scope: role (default: lasting experience of the role), step (a note only for this step) or records (only for these records of this step). role: name of the role; empty if there is only one. Write experience, not rules. topic: a few words; a newer fact on the same topic replaces the older one. forget: true to forget the topic, with fact empty. A refusal comes back as ok=false with the reason.",
+        "description": "Remember one short fact for one of your roles, so later runs know it. Kept at once, without approval. fact: one fact, under 500 characters, no names of persons, contact data or secrets. scope: role (default: lasting experience, kept on the knowledge page of the role that people read), circle (holds for the other roles of its circle too: the page of the circle), step (a note only for this step) or records (only for these records of this step). role: name of the role, or of the circle for scope circle; empty if there is only one. Write experience, not rules: a fact that reads as a rule (must, not allowed) is kept only as a proposal for roleALPHA. topic: a few words; a newer fact on the same topic replaces the older one. forget: true to forget the topic, with fact empty. A refusal comes back as ok=false with the reason.",
         "workflowId": {
           "__rl": true,
           "mode": "id",
@@ -2053,7 +2053,7 @@
           "value": {
             "fact": "={{ $fromAI('fact', 'One short fact to remember, under 500 characters; empty when forgetting', 'string') }}",
             "role": "={{ $fromAI('role', 'Name of your role (or circle for scope circle) the fact belongs to; empty if there is only one', 'string') }}",
-            "scope": "={{ $fromAI('scope', 'role, step or records; empty for role', 'string') }}",
+            "scope": "={{ $fromAI('scope', 'role, circle, step or records; empty for role', 'string') }}",
             "topic": "={{ $fromAI('topic', 'A few words naming what the fact is about', 'string') }}",
             "forget": "={{ $fromAI('forget', 'true to forget the topic, otherwise false', 'string') }}",
             "bundle": "={{ JSON.stringify($('Get Context').first().json.bundle) }}",
@@ -2240,6 +2240,48 @@
         },
         "options": {}
       }
+    },
+    {
+      "id": "d2219064-14bc-50e2-87ca-d166846ec86d",
+      "name": "Get Pages",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2572,
+        240
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Knowledge"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "03912356-5b9a-56cd-8116-0372ed1b56ae",
+      "name": "Select Pages",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        2792,
+        240
+      ],
+      "parameters": {
+        "resource": "memory",
+        "operation": "selectPages",
+        "bundle": "={{ JSON.stringify($('Get Context').first().json.bundle) }}",
+        "pages": "={{ JSON.stringify($('Get Pages').all().map(i => i.json).filter(r => r && r.path && r.content).map(r => ({ path: r.path, content: r.content, version: r.version }))) }}",
+        "settingRows": "={{ JSON.stringify($('Get Settings').all().map(i => i.json).filter(r => r && r.key)) }}",
+        "knowledgeOptions": {}
+      },
+      "executeOnce": true
     }
   ],
   "connections": {
@@ -2870,7 +2912,7 @@
       "main": [
         [
           {
-            "node": "Run Rules",
+            "node": "Get Pages",
             "type": "main",
             "index": 0
           }
@@ -2933,6 +2975,28 @@
         [
           {
             "node": "Prepare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Pages": {
+      "main": [
+        [
+          {
+            "node": "Select Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Pages": {
+      "main": [
+        [
+          {
+            "node": "Run Rules",
             "type": "main",
             "index": 0
           }

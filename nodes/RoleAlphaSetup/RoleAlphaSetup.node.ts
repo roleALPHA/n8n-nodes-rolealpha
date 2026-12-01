@@ -153,6 +153,14 @@ export class RoleAlphaSetup implements INodeType {
 						description: 'Custom ID of the step in roleALPHA whose deciding role approves drafts with Code nodes',
 					},
 					{
+						displayName: 'Decision Workflow',
+						name: 'decisionWorkflow',
+						type: 'string',
+						default: '',
+						placeholder: 'Teams: Ask to Decide',
+						description: 'Name or ID of your own workflow that asks the people deciding on a step, e.g. with Teams cards (Execute Workflow Trigger; inputs such as stepCustomId, event, keys, deciders). Empty: the event router asks them by mail.',
+					},
+					{
 						displayName: 'Governing Step',
 						name: 'governingStep',
 						type: 'string',
@@ -188,6 +196,7 @@ export class RoleAlphaSetup implements INodeType {
 							{ name: 'Event Router', value: 'router', description: 'One webhook for all systems: an event starts the agents of its step' },
 							{ name: 'Housekeeping', value: 'housekeeping', description: 'Nightly clean-up of remembered facts' },
 							{ name: 'Scheduler', value: 'scheduler', description: 'Starts steps by their frequency, wakes and escalates waits' },
+							{ name: 'Usage', value: 'usage', description: 'Reports what each run consumed to the budget of its agent' },
 							{ name: 'Workflows Follow the Organisation', value: 'follow', description: 'The Workflow Builder: changes in roleALPHA become workflow drafts' },
 						],
 						default: [...KIT_PARTS],
@@ -278,6 +287,13 @@ export class RoleAlphaSetup implements INodeType {
 			const found = findAgentTools(await api.listWorkflows(), toolRefs);
 			if (found.notFound.length > 0) throw new NodeOperationError(this.getNode(), `Agent Tools: no workflow named or with the ID ${found.notFound.join(', ')}`);
 			cfg.agentTools = found.tools;
+		}
+
+		const decision = String(options.decisionWorkflow ?? '').trim();
+		if (decision) {
+			const found = findAgentTools(await api.listWorkflows(), [decision]);
+			if (found.notFound.length > 0) throw new NodeOperationError(this.getNode(), `Decision Workflow: no workflow named or with the ID ${decision}`);
+			cfg.decisionWorkflow = found.tools[0];
 		}
 
 		const parts = Array.isArray(options.parts) ? (options.parts as KitPart[]) : undefined;
