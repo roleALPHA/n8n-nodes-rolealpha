@@ -5,6 +5,14 @@ the **whole chain** of a value stream stays executable: from what starts it, thr
 step, hand-over and decision, to its last step. The measure: *how much manual work is left
 after a change in the model, and is every step of the chain still covered?*
 
+**Generic by design.** Nothing here depends on a particular system or tenant. A system is
+whatever roleALPHA knows as an EA application (`SUPPORTED_BY`): a database, a CRM, a ticket
+system, a mailbox. An entry or exit is an event of such a system, written as
+`<object>:<state>` (e.g. `ticket:new`, `order:approved`, `lead:qualified`). People decide
+through whatever channel the tenant uses (mail, chat card, form). The same package runs for
+roleALPHA GmbH and for modas; only the model in roleALPHA and the adapters to the systems
+differ.
+
 ## What "the chain" is
 
 A value stream in roleALPHA is a chain of steps (`HAS_SUBPROCESS`, ordered by `DEPENDS_ON`).
@@ -12,16 +20,17 @@ For n8n, every link of the chain has four parts:
 
 | Part | Question | In roleALPHA today | In n8n today |
 |---|---|---|---|
-| **Entry** | What starts the step? | `frequency` only | Scheduler (frequency), the table *Agent Event Routes* (collection + status → step) and special workflows |
-| **Executor** | Who does it? | Responsible role and who fills it, deciding role for a gate | Runner (agents), Teams card (people) |
-| **Exit** | When is it done, what does it leave behind? | – | The status the agent or the card sets on the record |
-| **Next** | Where does it go on? | `DEPENDS_ON`; gate outcomes only as text in the criteria | Implicit: the exit status of one step is the entry status of the next |
+| **Entry** | What starts the step? | `frequency` only | Scheduler (frequency), a route table (event of a system → step) and special workflows |
+| **Executor** | Who does it? | Responsible role and who fills it, deciding role for a gate | Runner (agents), a decision request to people |
+| **Exit** | When is it done, what does it leave behind? | – | The state the agent or the decision leaves in the system |
+| **Next** | Where does it go on? | `DEPENDS_ON`; gate outcomes often only as text | Implicit: the exit of one step is the entry of the next |
 
-So today the chain lives in four places: the order in roleALPHA, the status values in
-Directus, the rows of the route table, and special workflows built by hand. Adaptation breaks
-where these drift apart, and nobody sees it until a record gets stuck.
+So today the chain lives in four places: the order in roleALPHA, the states in the systems,
+the rows of the route table, and special workflows built by hand. Adaptation breaks where
+these drift apart, and nobody sees it until a case gets stuck.
 
-**Example: Pressearbeit** (roleALPHA GmbH, 1 December 2026)
+**Example: Pressearbeit** (roleALPHA GmbH, 1 December 2026; the system here happens to be
+Directus, the routes are a data table)
 
 | Step | Entry in n8n | Gap |
 |---|---|---|
@@ -43,7 +52,7 @@ where these drift apart, and nobody sees it until a record gets stuck.
   - Deterministic fixes (a route from the model, a card for a gate, deactivating a retired
     step) run under the autonomy level of the value stream (phase 1).
   - The rest goes as a task with the list of gaps to the agent of the role responsible for
-    the workflows. Today that agent works in Paperclip and is approved by Teams card.
+    the workflows (at roleALPHA GmbH: an agent in Paperclip, approved by chat card).
   - The task is done when the check is green.
 
 ## Phase 1: release by risk (0.14.0, PR #15, done)
@@ -54,18 +63,19 @@ where these drift apart, and nobody sees it until a record gets stuck.
   model answers. Code and missing credentials always wait for approval.
 - **Safety net:** an undo record and a signed undo link before every change, one digest per
   run, and limits per run.
-- **Still to do:** the live loop no longer uses the builder's mail path. It goes: change →
-  Paperclip agent → Teams card → *Freigegebene Workflow-Entwürfe anwenden*. Autonomy and undo
-  have to be wired into that loop: drafts of an allowed class are applied there without a
-  card, with an undo button on the card.
+- **Still to do:** a tenant may run its own loop instead of the builder's mail path (at
+  roleALPHA GmbH: change → Paperclip agent → chat card → apply). Autonomy and undo are
+  operations of the package, so any loop can use them: drafts of an allowed class are applied
+  without a decision request, and the notice carries the undo link.
 
 ## Phase 2: the chain check (no change in roleALPHA needed)
 
 - **Responsibility: Get Value Stream.** Reads the tree along `HAS_SUBPROCESS`: order, gates
   with their outcome edges, responsible and deciding roles with who fills them, systems
   (`SUPPORTED_BY`), frequency and status.
-- **Workflow Builder: Check Chain.** Compares that tree with what n8n runs: route rows,
-  frequency and scheduler, cards, managed workflows, and other workflows that name the step.
+- **Workflow Builder: Check Chain.** Compares that tree with what n8n runs: route rows from
+  any store (event of a system → step, run or decide), frequency and scheduler, managed
+  workflows, and other workflows that name the step.
   The gaps it finds, per step:
   - no entry: no frequency, no route, no hand-over;
   - no executor: no active agent and no person with an address in the responsible role;
@@ -77,7 +87,8 @@ where these drift apart, and nobody sees it until a record gets stuck.
 - **Where the result goes:**
   - after every *Detect Changes*, for the value streams it touches;
   - nightly for all;
-  - as the task text for the Paperclip agent, whose task is done when the check is green;
+  - as the task text for whoever builds the workflows (a person, the builder, an agent),
+    done when the check is green;
   - as a short report to the owner (`OWNS`) or the accountable role of the value stream.
 - **Rules fill what is clear without a model:** route rows for gates (card) and for steps whose
   entry is known; deactivation of routes to retired steps. They run under phase 1.
@@ -85,8 +96,9 @@ where these drift apart, and nobody sees it until a record gets stuck.
 ## Phase 3: entry and exit in roleALPHA
 
 - **[rA-app]** The relationship `SUPPORTED_BY` (step → EA application) gets the attributes
-  `eingang` (what of this system starts the step, e.g. `mk_pressemitteilungen:entwurf`) and
-  `ausgang` (what the step leaves when done, e.g. `mk_pressemitteilungen:review`).
+  `eingang` (the event of this system that starts the step, e.g. `ticket:new`) and `ausgang`
+  (what the step leaves in it when done, e.g. `ticket:answered`). Any system, any notation of
+  `<object>:<state>`.
 - **Model data, no code:** gate outcomes go onto `DEPENDS_ON.ausgang`, an attribute that
   already exists (go → Versand, recycle → Pressemitteilung). The attribute is there today; only
   the edges are missing.
