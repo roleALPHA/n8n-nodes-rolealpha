@@ -169,6 +169,9 @@ deciders on every run. What roleALPHA cannot know is technology: a new step need
 schedule or a mapping of (collection, status) to its custom ID. The **roleALPHA Workflow
 Builder** closes that gap without letting a model change production on its own.
 
+Where this is going, so that a change in roleALPHA needs ever less work in n8n:
+[Roadmap: n8n follows roleALPHA, along the whole chain](docs/ROADMAP-adaptation.md).
+
 ```
 Scheduler (every 15 min)
  └ Workflow Builder: Detect Changes          list_changes since the last run: new / changed
