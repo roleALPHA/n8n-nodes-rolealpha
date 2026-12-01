@@ -2,7 +2,7 @@ import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodePropertie
 import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 import { McpClient, type HttpReply } from '../../lib/mcp';
 import { findStepByCustomId, McpGraphSource } from '../../lib/graph';
-import { checkChain, getValueStream, listValueStreams, normalizeRoutes, servingWorkflows, valueStreamsOf, type Language } from '../../lib/chain';
+import { checkChain, getValueStream, listValueStreams, normalizeRoutes, onlyChanged, servingWorkflows, valueStreamsOf, type ChainCheck, type Language } from '../../lib/chain';
 import { boundEntities, detectChanges, ENTITY_TYPES, MAX_PROPOSE_TRIES, RUNTIME_RELATIONSHIPS, withRetries, type EntityChange, type FeedState, type RetryEntry } from '../../lib/changes';
 import {
 	affectedWorkflows,
@@ -194,6 +194,13 @@ const properties: INodeProperties[] = [
 				default: 200,
 				typeOptions: { minValue: 1, maxValue: 1000 },
 				description: 'Per value stream',
+			},
+			{
+				displayName: 'Only Changes',
+				name: 'onlyChanges',
+				type: 'boolean',
+				default: false,
+				description: 'Whether to return only value streams whose gaps differ from the last run of this node (new gaps, other gaps, or none any more), so a daily report does not repeat itself',
 			},
 			{
 				displayName: 'Scheduler Covers Frequency',
@@ -650,17 +657,25 @@ export class RoleAlphaWorkflowBuilder implements INodeType {
 			}
 			const raw = await api!.listWorkflows();
 			const routes = normalizeRoutes(parseJsonParam(this, 'routes', 0));
-			const results: INodeExecutionData[] = [];
+			const checks: ChainCheck[] = [];
 			for (const uuid of roots) {
 				const stream = await getValueStream(g, uuid, { maxSteps: typeof opts.maxSteps === 'number' ? opts.maxSteps : 200 });
-				const check = checkChain(stream, { routes, workflows: servingWorkflows(raw, stream.steps), schedulerCoversFrequency: opts.schedulerCoversFrequency !== false, language });
-				results.push({ json: { ...check, ...(notice ? { notice } : {}) } as unknown as IDataObject });
+				checks.push(checkChain(stream, { routes, workflows: servingWorkflows(raw, stream.steps), schedulerCoversFrequency: opts.schedulerCoversFrequency !== false, language }));
 			}
-			if (results.length === 0 && changes === undefined) {
+			if (checks.length === 0 && changes === undefined) {
 				const message = language === 'de' ? 'In roleALPHA ist kein Wertstrom zu sehen.' : 'No value stream can be seen in roleALPHA.';
-				results.push({ json: { ok: false, errors: 1, warnings: 0, steps: [], gaps: [{ code: 'no_steps', severity: 'error', stepUuid: null, stepName: null, message }], report: `❌ ${message}${notice ? `\n\n${notice}` : ''}`, ...(notice ? { notice } : {}) } });
+				const name = language === 'de' ? 'Kein Wertstrom' : 'No value stream';
+				checks.push({ valueStream: { uuid: '-', name, customId: null, subtype: null }, ok: false, errors: 1, warnings: 0, steps: [], gaps: [{ code: 'no_steps', severity: 'error', stepUuid: null, stepName: null, message }], report: `❌ ${message}${notice ? `\n\n${notice}` : ''}` });
 			}
-			return [results];
+			let out: Array<ChainCheck & { since?: string }> = checks;
+			if (opts.onlyChanges === true) {
+				// Replaced as a whole: n8n only notices a change of the static data itself.
+				const store = this.getWorkflowStaticData('node') as { chainSeen?: Record<string, string> };
+				const res = onlyChanged(checks, store.chainSeen ?? {});
+				store.chainSeen = res.seen;
+				out = res.changed.map((c) => ({ ...c.check, since: c.since }));
+			}
+			return [out.map((c) => ({ json: { ...c, ...(notice ? { notice } : {}) } as unknown as IDataObject }))];
 		}
 
 		if (operation === 'listWorkflows') {

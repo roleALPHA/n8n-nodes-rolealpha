@@ -309,9 +309,11 @@ Opening a link only shows a confirm page; mail scanners that open links decide n
 
 ### Setting it up
 
-Two ready workflows are in [`examples/`](examples). Installing the package does not set them
-up: n8n runs no code of a community package at install, so the credentials have to be created
-once by hand. No data table is needed; *Detect Changes* keeps its cursor in the workflow.
+The quickest way is the **roleALPHA Setup** node (see [Quick start](#quick-start-the-rolealpha-setup-node)):
+it creates these workflows, and *Check the chains*, ready to run. To do it by hand: three ready
+workflows are in [`examples/`](examples). Installing the package does not set them up: n8n runs
+no code of a community package at install, so the credentials have to be created once by hand.
+No data table is needed; *Detect Changes* keeps its cursor in the workflow.
 
 1. **Release the modules for AI in roleALPHA** (*AI settings → data release*). Without a
    released module `list_changes` fails instead of reporting nothing.
@@ -723,6 +725,13 @@ workflow if the content changed.
 - **v2** (legacy): the hash that older code nodes wrote. It is only verified, never signed.
   Set **Legacy Key**, and remove it once no v2 seal is open.
 
+### roleALPHA Setup (`roleAlphaSetup`)
+
+| Operation | What it does | Credential |
+|---|---|---|
+| Set Up | Creates or updates the kit workflows (*Check the chains*, *Approve workflow drafts*, *Workflows follow the organisation*), filled in for this installation, and activates them. One item per workflow: `part`, `action` (`create`, `update`, `unchanged`, `keep_changed`, `conflict`), `workflowId`, `active`, `activateError`, `backupId`, `missingCredentials`, `urls`, `reason`. | MCP OAuth2, n8n API, Approval Seal API, SMTP, the model's |
+| Preview | The same answer without changing anything. | as above |
+
 ### roleALPHA Trigger (`roleAlphaTrigger`)
 
 Receives `context.changed` webhooks. It checks `X-RA-Signature: sha256=<hmac>` against the raw
@@ -914,9 +923,74 @@ npm install @rolealpha/n8n-nodes-rolealpha
 # restart n8n
 ```
 
+### Quick start: the roleALPHA Setup node
+
+n8n runs no code of a community package at install, so the package cannot create workflows by
+itself. The **roleALPHA Setup** node does it in one run:
+
+1. Install the package (above).
+2. Create the credentials once:
+   - **MCP OAuth2 API** for roleALPHA (see [Setting up the roleALPHA credential](#setting-up-the-rolealpha-credential));
+   - **n8n API** for this n8n;
+   - **Approval Seal API** with a random key;
+   - **SMTP**;
+   - **Anthropic** or **OpenAI**.
+3. Create a new workflow with a **Manual Trigger** and the node **roleALPHA Setup**.
+4. On the Setup node, pick the credentials and fill in:
+   - **Organisation**;
+   - **n8n URL** (the public address of this n8n);
+   - **Mail From**, **Language**, **Model**.
+5. Run **Preview** to see what it would do, then **Set Up**.
+
+It creates three workflows, filled in and wired:
+
+| Workflow | What it does |
+|---|---|
+| **roleALPHA: Check the chains** | Every morning, and after each change the builder sees: does n8n run every step of every value stream? The report goes to whoever is accountable for the value stream, and only when its gaps changed. |
+| **roleALPHA: Approve workflow drafts** | The links in the approval and undo mails, at `<n8n URL>/webhook/rolealpha-workflow-approval`. |
+| **roleALPHA: Workflows follow the organisation** | The Workflow Builder, with the autonomy levels from roleALPHA, the digest and undo. |
+
+What Setup fills in:
+- in every *Settings* node: organisation, endpoint, governing steps, URLs and sender;
+- every credential, by its type;
+- the model;
+- **Internal Hosts** (the host of the n8n URL, plus what you add in *Options*);
+- the call from the builder to the chain check.
+
+Then it activates the workflows. An activation that n8n refuses, for example because of a
+credential that is not filled in, is reported in `activateError`; the rest goes on.
+
+**Run it again after every update of the package.** Each kit workflow carries a note with its
+part, the package version and the hash of what Setup wrote:
+
+| Situation | What Setup does |
+|---|---|
+| The workflow is still as Setup left it | Updated in place. Node and webhook IDs stay, so addresses and history stay. |
+| A person changed it since | Kept (`keep_changed`). With **Overwrite Changed** it is replaced, and a backup copy is kept. |
+| A workflow of the same name, or an active one on the same webhook path, was imported by hand before | A `conflict`: nothing is created next to it. With **Adopt Existing** Setup takes it over, again with a backup copy whose webhooks are off. |
+
+**Options** in Setup:
+
+| Option | What it sets |
+|---|---|
+| **Parts** | Only some of the workflows. Leave out the builder where another loop already follows the organisation. |
+| **Route Table** | The data table with your routes, for the chain check. |
+| **Runner Workflow** | The runner, for the builder's templates. |
+| **Governing Step**, **Code Governing Step** | Custom IDs in roleALPHA. |
+| **Chain Check Schedule** | When the daily chain check runs. |
+| **Activate** | Whether to activate the workflows. |
+
+What stays with each organisation is what no package can know:
+- **In roleALPHA:** the service account, the governing step with its deciding role, value streams,
+  roles and agents.
+- **The systems:** the route table and the adapters to its own systems.
+
+The runner, the scheduler and the event router are not part of the kit yet.
+
 ### Updating
 
-Update the package under **Settings → Community Nodes**, or run
+Update the package under **Settings → Community Nodes**, then run the **roleALPHA Setup** node
+again to bring the kit workflows up to date. Or run
 `npm install @rolealpha/n8n-nodes-rolealpha@latest` in the same folder and restart n8n.
 Workflows keep their nodes. New parameters start with their defaults.
 

@@ -1,0 +1,467 @@
+{
+  "name": "roleALPHA: Check the chains",
+  "nodes": [
+    {
+      "id": "dbe64d85-af92-52a4-8827-3883f8dfaa92",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -220,
+        -480
+      ],
+      "parameters": {
+        "content": "## Check the chains\nDoes n8n still run every step of every value stream in roleALPHA? Every morning for all value streams, and right after *Workflows follow the organisation* sees a change, for the value streams it touches.\n\n**Check chains** reads each value stream from roleALPHA and compares it with what starts its steps in n8n: frequency and scheduler, the rows of your route table, workflows bound to a step. It needs no model. With **Only Changes** it reports a value stream only when its gaps differ from the last report: new gaps, other gaps, or none any more.\n\nThe report goes to the people filling the role accountable for the value stream, else to those deciding on the governing step.\n\n**Routes** reads your route table (columns `collection`/`source`, `status`/`state`, `step_custom_id`/`step`, `action`). Without one, remove it and set *Routes* on *Check chains* to `[]`.",
+        "width": 640,
+        "height": 420
+      }
+    },
+    {
+      "id": "b77a3662-3f40-5dac-83f1-7dfaf96fb1bb",
+      "name": "Every morning",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "f7f192dc-fe35-5d34-8ba9-1dd4f56b2267",
+      "name": "From changes",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "changes",
+              "type": "array"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "aeb2b559-feb8-52f8-8952-1f7b786954e2",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        100
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "e49b8111-c62c-5c18-8f4a-3f3e11749517",
+              "name": "endpointUrl",
+              "value": "https://rolealpha.app/api/mcp",
+              "type": "string"
+            },
+            {
+              "id": "724d2226-3abb-5503-88f5-16a046d26ee5",
+              "name": "organisation",
+              "value": "Your organisation",
+              "type": "string"
+            },
+            {
+              "id": "13f30bcf-0abb-5473-838e-b5bb2d2f1f4e",
+              "name": "governingStep",
+              "value": "automation:workflow-changes",
+              "type": "string"
+            },
+            {
+              "id": "b201df20-923a-5502-8fae-f6fa0071bae9",
+              "name": "language",
+              "value": "en",
+              "type": "string"
+            },
+            {
+              "id": "481484b3-1bd1-5733-835a-b00f353daa48",
+              "name": "mailFrom",
+              "value": "n8n@example.com",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c615ed0a-b6b8-5f32-85a7-ee5819f22b28",
+      "name": "Routes",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        100
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": ""
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "3382f551-6c3b-5298-8132-d3a9b7732cad",
+      "name": "Check chains",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlphaWorkflowBuilder",
+      "typeVersion": 1,
+      "position": [
+        660,
+        100
+      ],
+      "parameters": {
+        "operation": "checkChain",
+        "endpointUrl": "={{ $('Settings').first().json.endpointUrl }}",
+        "organisation": "={{ $('Settings').first().json.organisation }}",
+        "valueStreams": "",
+        "chainChanges": "={{ $('From changes').isExecuted ? $('From changes').first().json.changes : '' }}",
+        "routes": "={{ $('Routes').all().map(i => i.json).filter(r => r.step_custom_id || r.step || r.stepCustomId) }}",
+        "chainOptions": {
+          "language": "={{ $('Settings').first().json.language }}",
+          "onlyChanges": true
+        }
+      },
+      "executeOnce": true,
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": "roleALPHA MCP"
+        },
+        "n8nApi": {
+          "id": "",
+          "name": "n8n API"
+        }
+      }
+    },
+    {
+      "id": "2cc7df03-30d7-5c0a-8c29-60702b5edc0d",
+      "name": "Who answers",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        880,
+        100
+      ],
+      "parameters": {
+        "resource": "responsibility",
+        "operation": "getDecider",
+        "endpointUrl": "={{ $('Settings').first().json.endpointUrl }}",
+        "organisation": "={{ $('Settings').first().json.organisation }}",
+        "step": "={{ $json.valueStream.uuid === '-' ? $('Settings').first().json.governingStep : $json.valueStream.uuid }}",
+        "responsibilityOptions": {}
+      },
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": "roleALPHA MCP"
+        }
+      }
+    },
+    {
+      "id": "735be3bc-e95a-5d63-8bec-68ec49062779",
+      "name": "Anyone?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "dd050acb-78d1-5342-8d03-5bfff37e1f59",
+              "leftValue": "={{ ($json.roles || []).length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9b8e4f35-e1bd-59e0-8aa6-ea73ad567ba1",
+      "name": "Admins",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        260
+      ],
+      "parameters": {
+        "resource": "responsibility",
+        "operation": "getDecider",
+        "endpointUrl": "={{ $('Settings').first().json.endpointUrl }}",
+        "organisation": "={{ $('Settings').first().json.organisation }}",
+        "step": "={{ $('Settings').first().json.governingStep }}",
+        "responsibilityOptions": {}
+      },
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": "roleALPHA MCP"
+        }
+      }
+    },
+    {
+      "id": "2c388d9f-6b4e-5319-8ae2-a9ca311aef5a",
+      "name": "Roles",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        100
+      ],
+      "parameters": {
+        "fieldToSplitOut": "roles",
+        "options": {}
+      }
+    },
+    {
+      "id": "13bda3d5-b6c9-5f4d-859c-dc18369539a9",
+      "name": "Persons",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        100
+      ],
+      "parameters": {
+        "fieldToSplitOut": "holders.persons",
+        "options": {}
+      }
+    },
+    {
+      "id": "e77b83cd-b069-5eae-8d28-4378861900a6",
+      "name": "Has an address?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.3,
+      "position": [
+        1980,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "259d91fb-2600-53c7-8a60-eb5a74273d7f",
+              "leftValue": "={{ !!$json.email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d3035590-0fe8-5f9d-8de8-58534aea8df5",
+      "name": "Send report",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2200,
+        100
+      ],
+      "parameters": {
+        "operation": "send",
+        "fromEmail": "={{ $('Settings').first().json.mailFrom }}",
+        "toEmail": "={{ $json.email }}",
+        "subject": "={{ $('Check chains').item.json.valueStream.name }}: {{ $('Check chains').item.json.ok ? '✅' : '❌ ' + $('Check chains').item.json.errors }}",
+        "emailFormat": "text",
+        "text": "={{ $('Check chains').item.json.report }}\n\n— roleALPHA: Check the chains ({{ $('Roles').item.json.name }})",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "id": "",
+          "name": "SMTP"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every morning": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "From changes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Routes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Routes": {
+      "main": [
+        [
+          {
+            "node": "Check chains",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check chains": {
+      "main": [
+        [
+          {
+            "node": "Who answers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Who answers": {
+      "main": [
+        [
+          {
+            "node": "Anyone?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anyone?": {
+      "main": [
+        [
+          {
+            "node": "Roles",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Admins",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Admins": {
+      "main": [
+        [
+          {
+            "node": "Roles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Roles": {
+      "main": [
+        [
+          {
+            "node": "Persons",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persons": {
+      "main": [
+        [
+          {
+            "node": "Has an address?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has an address?": {
+      "main": [
+        [
+          {
+            "node": "Send report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
