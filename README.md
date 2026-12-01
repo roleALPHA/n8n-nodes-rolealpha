@@ -1010,7 +1010,9 @@ the run (`agentUuid`, `runId`, `organisation`, `stepUuid`, `stepCustomId`, `reco
 the agent's roles; the runner tells the agent to use it only as its description says.
 
 Then it activates the workflows. An activation that n8n refuses, for example because of a
-credential that is not filled in, is reported in `activateError`; the rest goes on.
+credential that is not filled in, is reported in `activateError`; the rest goes on. Workflows
+that only other workflows call (**Read**, **Draft**, **Remember** and the **Runner**) are always
+activated, also with **Activate** off: n8n runs no inactive sub-workflow.
 
 **Run it again after every update of the package.** Each kit workflow carries a note with its
 part, the package version and the hash of what Setup wrote:
@@ -1033,7 +1035,7 @@ part, the package version and the hash of what Setup wrote:
 | **Runner Workflow** | The runner, for the builder's templates. |
 | **Governing Step**, **Code Governing Step** | Custom IDs in roleALPHA. |
 | **Chain Check Schedule** | When the daily chain check runs. |
-| **Activate** | Whether to activate the workflows. |
+| **Activate** | Whether to activate the workflows that start by themselves (schedules, webhooks). Sub-workflows are always active. |
 
 What stays with each organisation is what no package can know:
 - **In roleALPHA:** the service account (with *Run AI agents* and the agents it may run), the

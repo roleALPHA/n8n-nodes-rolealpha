@@ -649,6 +649,15 @@ async function backup(api: N8nApi, wf: N8nWorkflow): Promise<string> {
 	return String(made.id ?? '');
 }
 
+/**
+ * A workflow that only other workflows start (its one trigger is an Execute Workflow Trigger).
+ * n8n runs a tool workflow only when it is active, and activating it starts nothing by itself.
+ */
+export function isSubWorkflow(wf: Pick<N8nWorkflow, 'nodes'>): boolean {
+	const triggers = (wf.nodes ?? []).filter((n) => /trigger$/i.test(n.type) || n.type === 'n8n-nodes-base.webhook');
+	return triggers.length > 0 && triggers.every((n) => n.type === 'n8n-nodes-base.executeWorkflowTrigger');
+}
+
 function urlsOf(part: KitPart, cfg: KitConfig): string[] {
 	if (part === 'approve') return [approvalUrl(cfg)];
 	if (part === 'router') return [eventUrl(cfg)];
@@ -698,7 +707,8 @@ export async function applyKit(api: N8nApi, cfg: KitConfig, opts: ApplyOptions =
 		if (workflowId) refs[KIT_NAMES[step.part]] = workflowId;
 		let active = current?.active === true;
 		let activateError: string | undefined;
-		if (opts.activate !== false && workflowId && !active) {
+		// Activate applies to workflows that start by themselves; sub-workflows are always active.
+		if ((opts.activate !== false || isSubWorkflow(workflow)) && workflowId && !active) {
 			try {
 				await api.activate(workflowId);
 				active = true;

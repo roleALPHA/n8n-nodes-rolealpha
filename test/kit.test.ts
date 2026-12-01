@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { applyKit, approvalUrl, ensureCredentials, ensureTables, EVENT_HEADER, KIT_CREDENTIALS, eventUrl, findAgentTools, KIT_NAMES, KIT_PARTS, KIT_TABLES, KIT_TAG, kitHash, kitWorkflow, planKit, readKit, setUpKit, tablesOf, type KitConfig, type KitPart } from '../lib/kit';
+import { applyKit, approvalUrl, ensureCredentials, isSubWorkflow, ensureTables, EVENT_HEADER, KIT_CREDENTIALS, eventUrl, findAgentTools, KIT_NAMES, KIT_PARTS, KIT_TABLES, KIT_TAG, kitHash, kitWorkflow, planKit, readKit, setUpKit, tablesOf, type KitConfig, type KitPart } from '../lib/kit';
 import { PACKAGE_VERSION } from '../lib/version';
 import { N8nApi, readBinding, type N8nWorkflow } from '../lib/workflows';
 import { RoleAlphaSetup } from '../nodes/RoleAlphaSetup/RoleAlphaSetup.node';
@@ -359,6 +359,14 @@ test('Only some parts: the others are not touched, and Follow still finds Check 
 	assert.equal(store.size, 1);
 	const follow = await applyKit(api, cfg(), { parts: ['follow'] });
 	assert.equal(node(store.get(follow[0].workflowId!)!, 'Check the chains').parameters.workflowId.value, chainsOnly[0].workflowId);
+});
+
+test('Sub-workflows are always active; Activate is about workflows that start by themselves', async () => {
+	const { api, store } = fakeN8n();
+	const res = await applyKit(api, cfg(), { activate: false, parts: ['read', 'draft', 'remember', 'runner', 'scheduler'] });
+	assert.deepEqual(res.map((r) => [r.part, r.active]), [['read', true], ['draft', true], ['remember', true], ['runner', true], ['scheduler', false]]);
+	assert.equal(byPart(store, 'scheduler').active, false, 'a schedule waits for Activate');
+	assert.deepEqual(KIT_PARTS.filter((p) => isSubWorkflow(kitWorkflow(p, cfg(), refsAll).workflow)), ['read', 'draft', 'remember', 'runner']);
 });
 
 test('An activation n8n refuses is reported, the rest goes on', async () => {
