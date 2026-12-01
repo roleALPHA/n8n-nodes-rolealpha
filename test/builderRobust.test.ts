@@ -190,13 +190,18 @@ test('A workflow nobody starts, or with a node nothing reaches, is refused', () 
 	assert.equal(checkPlan(ctxOf(), answer([webhook(), sticky])).ok, true, 'a note needs no connection');
 });
 
-test('A draft calls no internal address', () => {
+test('A draft calls no internal address; each installation names its own', () => {
 	const call = (url: string) => answer([webhook(), set('Next', { url })], link('Hook', 'Next'));
-	for (const bad of ['http://localhost:5678/webhook/zammad-proxy', 'http://127.0.0.1:5678/webhook/x', 'http://[::1]:5678/x', 'http://zammad-zammad-nginx-1:8080/api/v1/users', '=https://n8n.example.com/webhook/zammad-proxy', 'https://n8n.example.com/webhook-test/kb-quellen', '={{ $json.base }}/webhook/kb-quellen']) {
-		assert.match(checkPlan(ctxOf(), call(bad)).problems.join(), /calls an internal address/, bad);
+	const here = ctxOf({ internalHosts: ['n8n.example.com', 'helpdesk-*'] });
+	for (const bad of ['http://localhost:5678/webhook/lend-a-key', 'http://127.0.0.1:5678/webhook/x', 'http://[::1]:5678/x', 'http://helpdesk-nginx-1:8080/api/v1/users', '=https://n8n.example.com/webhook/lend-a-key', 'https://N8N.example.com/webhook-test/sources', 'https://n8n.example.com/api/v1/workflows', '={{ $json.base }}/webhook/sources']) {
+		assert.match(checkPlan(here, call(bad)).problems.join(), /calls an internal address/, bad);
 	}
-	assert.equal(checkPlan(ctxOf(), call('https://api.example.com/webhook/orders')).ok, true);
-	assert.equal(checkPlan(ctxOf(), call('the word localhost in a text')).ok, true, 'only an address counts');
+	assert.equal(checkPlan(here, call('https://api.example.com/webhook/orders')).ok, true);
+	assert.equal(checkPlan(here, call('https://n8n.example.com.attacker.test/x')).ok, true, 'a longer host is another host');
+	assert.equal(checkPlan(here, call('the word localhost in a text')).ok, true, 'only an address counts');
+	// Another installation knows nothing of these hosts; loopback stays internal everywhere.
+	assert.equal(checkPlan(ctxOf(), call('http://helpdesk-nginx-1:8080/api')).ok, true);
+	assert.match(checkPlan(ctxOf(), call('http://localhost:5678/webhook/x')).problems.join(), /calls an internal address/);
 	const note = { name: 'Note', type: 'n8n-nodes-base.stickyNote', typeVersion: 1, position: [0, 0], parameters: { content: 'see http://localhost:5678/webhook/zammad-proxy' } };
 	assert.equal(checkPlan(ctxOf(), answer([webhook(), note])).ok, true, 'a note may mention it');
 });

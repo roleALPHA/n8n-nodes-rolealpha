@@ -61,8 +61,10 @@ next run follows. You don't edit code and you don't republish anything.
 - **Limits you can change without republishing.** Retries, wait times, run time and tool
   calls come from a settings table and are clamped to fixed bounds.
 
-> **In use, not on npm.** The package runs in production on a self-hosted n8n. It is marked
-> `private` and installed from a tarball. See [Installation](#installation-self-hosted-n8n).
+> **One package, one installation per organisation.** Every organisation runs its own n8n and
+> connects it to its own tenant in roleALPHA. Nothing in the package knows a tenant, an
+> instance or a system: organisation, endpoints, credentials, internal hosts and the route table
+> are set in each installation. See [Installation](#installation-self-hosted-n8n).
 
 ## Why it works
 
@@ -245,8 +247,11 @@ writes itself.
 - no e-mail address and no UUID in any parameter: those are read from roleALPHA at run time,
 - no expression that reaches `$env`, `$secrets`, `$vars`, `process`, `require` or `constructor`,
   or reads a node that is not in the workflow,
-- no call to an internal address: this instance over `localhost`, the containers behind it, or the
-  internal workflows `zammad-proxy` and `kb-quellen`, which lend out a credential,
+- no call to an internal address: loopback, the host of this n8n (from the n8n API credential),
+  and whatever else only this installation reaches, named in **Internal Hosts** on *Propose*
+  (e.g. the public host of this n8n and the containers behind it, `*` as wildcard). Their webhooks
+  and APIs may lend out credentials. Neither may a URL whose host hides in an expression lead to
+  a webhook,
 - only credentials already used by managed workflows, plus the roleALPHA credential of Propose
   itself; a node that stays keeps its own credentials, IDs and webhook IDs,
 - updates and deactivations only of managed workflows, connections only between existing nodes,
@@ -802,8 +807,13 @@ asks for a contact, and roleALPHA GmbH will get back to you.
 
 ### Requirements
 
-- A self-hosted n8n that allows community nodes
+- A self-hosted n8n that allows community nodes, one per organisation
 - A roleALPHA organisation and an MCP OAuth2 credential for it
+
+Each installation sets its own values: **Organisation** and endpoint in every node (the examples
+say `Your organisation`), the credentials, **Internal Hosts** on *Propose*, its own route table
+for **Check Chain**, and its own governing step and autonomy policies in its tenant. Two
+organisations never share a credential, a seal key or a data table.
 
 ### Install
 

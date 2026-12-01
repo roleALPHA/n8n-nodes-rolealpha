@@ -60,8 +60,29 @@ const SUB_TRIGGER = 'n8n-nodes-base.executeWorkflowTrigger';
 const MAX_NODES = 40;
 const STICKY = 'n8n-nodes-base.stickyNote';
 /** What no expression of a model may reach: the environment of n8n and the way out of the expression sandbox. */
-/** This instance over loopback, the containers behind it, and the workflows that lend out a credential. */
-const INTERNAL_ADDRESS = /\bhttps?:\/\/(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\]|zammad-zammad-[\w-]+)|\/webhook(?:-test)?\/(?:zammad-proxy|kb-quellen)\b/i;
+/**
+ * Internal addresses: loopback always; the host of this n8n and whatever else only this installation
+ * reaches (containers behind it) as each installation names them. Its webhooks and API may lend out
+ * credentials a draft must not borrow. A URL whose host hides in an expression may not lead to a webhook.
+ */
+const LOOPBACK = /^(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\]|::1)$/i;
+const URL_IN_TEXT = /\bhttps?:\/\/(\[[^\]]+\]|[^\s/:'"`{}?#]+)/gi;
+const HIDDEN_HOST_WEBHOOK = /\}\}\s*\/webhook(?:-test)?\//i;
+
+function hostMatches(host: string, pattern: string): boolean {
+	const p = pattern.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/:].*$/, '');
+	if (!p) return false;
+	return new RegExp(`^${p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[\\w.-]*')}$`).test(host);
+}
+
+/** The first internal address in a text, or null. */
+export function internalAddressIn(text: string, internalHosts: string[] = []): string | null {
+	for (const m of text.matchAll(URL_IN_TEXT)) {
+		const host = m[1].toLowerCase();
+		if (LOOPBACK.test(host) || internalHosts.some((p) => hostMatches(host, p))) return m[0];
+	}
+	return HIDDEN_HOST_WEBHOOK.exec(text)?.[0] ?? null;
+}
 const FORBIDDEN_IN_EXPRESSION =/\$env\b|\$secrets\b|\$vars\b|(?<![.\w$])process\s*[.[]|(?<![.\w$])require\s*\(|\bglobalThis\b|__proto__|\bconstructor\b|(?<![.\w$])eval\s*\(|(?<![.\w$])Function\s*\(/;
 const EXPRESSION_PART = /\{\{[\s\S]*?\}\}/g;
 const NODE_REFERENCE = /\$\(\s*['"]([^'"]+)['"]\s*\)|\$node\[\s*['"]([^'"]+)['"]\s*\]/g;
@@ -330,6 +351,8 @@ export interface PlanContext {
 	allowCode?: boolean;
 	/** Whether n8n blocks environment access; a Code node needs that. */
 	envBlocked?: boolean;
+	/** Hosts only this installation reaches: its own n8n host, containers behind it; `*` as wildcard. */
+	internalHosts?: string[];
 }
 
 export interface PlanInput {
@@ -500,10 +523,10 @@ function eachString(value: unknown, path: string, visit: (text: string, path: st
 const isExpression = (text: string) => text.includes('{{');
 
 /** What an expression may not do, and the nodes it reads that are not there. */
-function checkExpressions(node: N8nNode, names: Set<string>, problems: string[], unchanged: boolean): void {
+function checkExpressions(node: N8nNode, names: Set<string>, problems: string[], unchanged: boolean, internalHosts: string[]): void {
 	eachString(node.parameters, `"${node.name}".parameters`, (text, path) => {
-		const internal = unchanged || node.type === STICKY ? null : INTERNAL_ADDRESS.exec(text);
-		if (internal) problems.push(`${path} calls an internal address (${internal[0]}); those workflows hold credentials that a draft may not borrow`);
+		const internal = unchanged || node.type === STICKY ? null : internalAddressIn(text, internalHosts);
+		if (internal) problems.push(`${path} calls an internal address (${internal}); what only this installation reaches may lend out credentials that a draft must not borrow`);
 		for (const part of text.match(EXPRESSION_PART) ?? []) {
 			const hit = unchanged ? null : FORBIDDEN_IN_EXPRESSION.exec(part);
 			if (hit) problems.push(`${path} reaches beyond its data (${hit[0]}); read what it needs from nodes instead`);
@@ -734,7 +757,7 @@ export function checkPlan(ctx: PlanContext, answerRaw: unknown, existing?: N8nWo
 	if (!nodes.some((n) => n.type !== STICKY)) problems.push('The workflow has no node that does anything');
 	else checkStructure(nodes, connections, problems);
 	for (const node of nodes) {
-		if (node.type !== CODE_NODE) checkExpressions(node, names, problems, isUnchanged(node.name, node.type, node.parameters));
+		if (node.type !== CODE_NODE) checkExpressions(node, names, problems, isUnchanged(node.name, node.type, node.parameters), ctx.internalHosts ?? []);
 		checkHandOver(node, ctx, problems);
 	}
 	if (name) checkDuplicates(name, nodes, action, base.targetWorkflowId, ctx, problems);

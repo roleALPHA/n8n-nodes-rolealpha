@@ -258,6 +258,14 @@ const properties: INodeProperties[] = [
 				description: 'Custom ID prefix of the policies that set the autonomy level of a value stream in roleALPHA (prefix + 1 to 4). Empty: nothing is ever applied without asking.',
 			},
 			{
+				displayName: 'Internal Hosts',
+				name: 'internalHosts',
+				type: 'string',
+				default: '',
+				placeholder: 'n8n.example.com, crm-db, helpdesk-*',
+				description: 'Comma-separated hosts only this installation reaches: the public host of this n8n and containers behind it (* as wildcard). No proposal may call them. Loopback and the host of the n8n API credential always count.',
+			},
+			{
 				displayName: 'Max Changes Applied by Themselves',
 				name: 'maxAutoChanges',
 				type: 'number',
@@ -483,6 +491,14 @@ function mcpClientFor(ctx: IExecuteFunctions, endpointUrl: string): McpClient {
 	});
 }
 
+function hostOf(url: string): string {
+	try {
+		return new URL(url).hostname.toLowerCase();
+	} catch {
+		return '';
+	}
+}
+
 async function n8nApiFor(ctx: IExecuteFunctions): Promise<N8nApi> {
 	const creds = await ctx.getCredentials('n8nApi');
 	const base = String(creds.baseUrl ?? '').replace(/\/+$/, '');
@@ -564,6 +580,8 @@ export class RoleAlphaWorkflowBuilder implements INodeType {
 		const getClient = (i: number) => (client ??= mcpClientFor(this, this.getNodeParameter('endpointUrl', i) as string));
 		const getGraph = (i: number) => (graph ??= new McpGraphSource(getClient(i), organisationAt(i)));
 		const api = N8N_OPS.includes(operation) ? await n8nApiFor(this) : undefined;
+		// The host of this n8n, as the API credential names it: its webhooks and API are internal.
+		const apiHost = operation === 'propose' ? hostOf(String((await this.getCredentials('n8nApi')).baseUrl ?? '')) : '';
 		const sealKey = TOKEN_OPS.includes(operation) ? String((await this.getCredentials('approvalSealApi')).key ?? '') : '';
 
 		// One run is one look at the feed, whatever the input items.
@@ -708,6 +726,7 @@ export class RoleAlphaWorkflowBuilder implements INodeType {
 							endpointUrl: String(this.getNodeParameter('endpointUrl', i) ?? ''),
 							organisation: organisationAt(i),
 							allowCode: options.allowCode === true,
+							internalHosts: [apiHost, ...String(options.internalHosts ?? '').split(',').map((h) => h.trim()).filter(Boolean)].filter(Boolean),
 							envBlocked: process.env.N8N_BLOCK_ENV_ACCESS_IN_NODE !== 'false',
 						};
 						const prefix = String(options.autonomyPrefix ?? AUTONOMY_PREFIX).trim();
