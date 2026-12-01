@@ -12,7 +12,7 @@ export class FakeGraph implements GraphSource {
 	calls: string[] = [];
 	constructor(
 		private readonly entities: Record<string, FakeEntity>,
-		private readonly rels: Array<[string, string, string]>,
+		private readonly rels: Array<[string, string, string] | [string, string, string, Record<string, unknown>]>,
 		private readonly failOn: Set<string> = new Set(),
 	) {}
 
@@ -28,11 +28,17 @@ export class FakeGraph implements GraphSource {
 		this.calls.push(`rels:${uuid}`);
 		if (this.failOn.has(uuid)) throw new Error('backend down');
 		const out: Relationship[] = [];
-		for (const [source, type, target] of this.rels) {
-			if (source === uuid) out.push({ type, direction: 'outgoing', uuid: target, name: this.entities[target]?.name ?? '', entityType: this.entities[target]?.type ?? '' });
-			if (target === uuid) out.push({ type, direction: 'incoming', uuid: source, name: this.entities[source]?.name ?? '', entityType: this.entities[source]?.type ?? '' });
+		for (const [source, type, target, attributes] of this.rels) {
+			const attrs = attributes ? { attributes } : {};
+			if (source === uuid) out.push({ type, direction: 'outgoing', uuid: target, name: this.entities[target]?.name ?? '', entityType: this.entities[target]?.type ?? '', ...attrs });
+			if (target === uuid) out.push({ type, direction: 'incoming', uuid: source, name: this.entities[source]?.name ?? '', entityType: this.entities[source]?.type ?? '', ...attrs });
 		}
 		return out;
+	}
+
+	async list(entityType: string): Promise<{ entities: SearchHit[]; notice: string | null }> {
+		const wanted = entityType === 'process' ? /value creation|process/i : new RegExp(entityType, 'i');
+		return { entities: Object.entries(this.entities).filter(([, e]) => wanted.test(e.type)).map(([uuid, e]) => ({ uuid, name: e.name, customId: e.customId ?? null, entityType: e.type })), notice: null };
 	}
 
 	async search(query: string): Promise<SearchHit[]> {

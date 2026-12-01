@@ -24,6 +24,7 @@ import {
 	type Step,
 } from '../../lib/graph';
 import { getAgentContext, listAgents, type ContextView } from '../../lib/agents';
+import { getValueStream } from '../../lib/chain';
 import { keyFor, parseKeyring, type AgentKey } from '../../lib/keys';
 import { buildSystemPrompt, buildTask, type ContextBundle } from '../../lib/prompt';
 import { isDue } from '../../lib/schedule';
@@ -178,6 +179,7 @@ const properties: INodeProperties[] = [
 			{ name: 'Get Duties', value: 'getDuties', action: 'Get the steps an agent or roles are responsible for' },
 			{ name: 'Get Role Holders', value: 'getRoleHolders', action: 'Get persons and agents filling a role' },
 			{ name: 'Get Step', value: 'getStep', action: 'Get a step with neighbours, roles and policies' },
+			{ name: 'Get Value Stream', value: 'getValueStream', action: 'Get a value stream as a chain of steps', description: 'Its steps in order (HAS_SUBPROCESS, DEPENDS_ON), with gates and their outcomes, roles and who fills them, and systems (SUPPORTED_BY)' },
 		],
 		default: 'getDuties',
 	},
@@ -331,7 +333,7 @@ const properties: INodeProperties[] = [
 		required: true,
 		displayOptions: show('responsibility', ['findStep']),
 	},
-	stepParam(['getStep', 'getDecider', 'checkApprover', 'checkResponsibility']),
+	stepParam(['getStep', 'getDecider', 'checkApprover', 'checkResponsibility', 'getValueStream']),
 	{
 		displayName: 'Role UUID',
 		name: 'roleUuid',
@@ -1459,6 +1461,9 @@ export class RoleAlpha implements INodeType {
 						const uuid = await resolveStepUuid(this, g, this.getNodeParameter('step', i) as string, i);
 						const step = await getStep(g, uuid, { resolveHolders: opts.resolveHolders !== false, roleDetails: opts.roleDetails === true });
 						out.push({ json: { step: step as unknown as IDataObject }, pairedItem: { item: i } });
+					} else if (operation === 'getValueStream') {
+						const uuid = await resolveStepUuid(this, g, this.getNodeParameter('step', i) as string, i);
+						out.push({ json: (await getValueStream(g, uuid)) as unknown as IDataObject, pairedItem: { item: i } });
 					} else if (operation === 'getDecider') {
 						const uuid = await resolveStepUuid(this, g, this.getNodeParameter('step', i) as string, i);
 						out.push({ json: { stepUuid: uuid, ...(await getDecider(g, uuid)) } as unknown as IDataObject, pairedItem: { item: i } });

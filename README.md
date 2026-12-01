@@ -416,6 +416,47 @@ Drafts that change Code nodes still go one by one to the code governing step.
 After an undo, the next change of the same step is proposed again, and at the same level applied
 again. If a change should not run by itself, lower the level in roleALPHA or fix the step.
 
+### The whole chain
+
+A workflow that follows a step is not enough if the step after it never starts. **Check Chain**
+looks at a value stream as a whole: its steps in order (`HAS_SUBPROCESS`, `DEPENDS_ON`), and for
+each step what starts it in n8n, who does it and where it goes on. It needs no model, gives the
+same answer every time, and knows no system and no tenant: a system is whatever the step is
+`SUPPORTED_BY` in roleALPHA, an event is `<object>:<state>` in your own notation, and routes come
+from any store.
+
+| A step is started by | Seen as |
+|---|---|
+| its `frequency`, when the generic scheduler covers it | `schedule` |
+| a row of your route table (event → step custom ID, `run`) | `route` |
+| a row that asks people to decide (`decide`, `card`, `approval`) | `decision` |
+| an active workflow bound to it, or naming its custom ID | `workflow` |
+| the exit of its predecessor being its entry (`SUPPORTED_BY.ausgang` = `SUPPORTED_BY.eingang`) | `handover` |
+| `on_demand`, when a person can ask for it | `on_demand` |
+
+Per step it names what is missing, as `error` or `warning`:
+
+- **Nothing starts it:** `no_entry`; or `handover_unverified` when it only follows another
+  step and nothing proves the hand-over.
+- **An event roleALPHA names but no route leads to:** `event_not_routed`.
+- **Nobody does it:** `no_responsible_role`, or `no_executor` (no active agent and no person with
+  an address). `route_without_agent` when a route starts the runner but only people fill the role.
+- **A gate:** `no_decider`, `no_deciding_person` (agents never decide), `gate_not_requested`
+  (nobody is asked), `outcomes_not_modelled` (no `DEPENDS_ON.ausgang` on its exits).
+- **Workflows that drift:** `unbound_workflow` (a hand-built workflow a change in roleALPHA does
+  not reach), `inactive_workflow`, `draft_waiting`.
+- **Leftovers:** `route_to_retired`, `workflow_for_retired`.
+
+Each item carries `steps` (entries, executors, next, gaps), `gaps`, `ok`, `errors`, `warnings`
+and `report`: Markdown in English or German, fit as the text of a task for whoever builds the
+workflows, or as a note to the owner of the value stream. Name value streams by UUID or custom ID;
+pass the changes of *Detect Changes* to check only the value streams they touch; leave both empty
+to check every value stream of the organisation. If none can be seen (none modelled yet, or the
+process module not released for AI), the item says so.
+
+**Get Value Stream** (roleALPHA node, Responsibility) returns the same chain without the check:
+steps in order, gates with the outcomes of their exits, roles with who fills them, systems.
+
 ### The builder's own steps
 
 The builder may be modelled in roleALPHA like any other value chain: a process with the steps
@@ -620,6 +661,7 @@ Select Pages again with all of them.
 | Responsibility | Get Duties | Lists the steps the agent's roles are `RESPONSIBLE_FOR`, with the circle. | MCP OAuth2 |
 | Responsibility | Find Step by Custom ID | Looks up a step by an exact custom ID. | MCP OAuth2 |
 | Responsibility | Get Step | Returns a step with its predecessors, successors, parent and child steps, responsible, deciding and accountable roles (with their holders), and policies. With **Role Details** also purpose, accountabilities and domains of each responsible role. | MCP OAuth2 |
+| Responsibility | Get Value Stream | A value stream as a chain: steps in order (`HAS_SUBPROCESS`, `DEPENDS_ON`), gates with the outcomes of their exits (`DEPENDS_ON.ausgang`), responsible and deciding roles with who fills them, systems (`SUPPORTED_BY` with `eingang` and `ausgang`). | MCP OAuth2 |
 | Responsibility | Get Decider | Returns the `DECIDES_ON` role. If there is none, it returns the `ACCOUNTABLE_FOR` role. | MCP OAuth2 |
 | Responsibility | Check Approver | **Fail-closed.** Is the acting person filling the deciding role? Only persons count; agents never do. | MCP OAuth2 |
 | Responsibility | Check Responsibility | Is one of the agent's roles responsible for this step? | MCP OAuth2 |
@@ -660,6 +702,7 @@ Select Pages again with all of them.
 | Build Digest | One mail for one person from the drafts of a run (**Changes**, e.g. from an Aggregate node): `subject`, `html`, `applied`, `waiting`, `expiresAt`. | Approval Seal API |
 | Undo | Takes back a change applied without asking, given `undoId` and `appliedHash` of a verified undo token. Refuses once the workflow changed. | n8n API |
 | Prune Undo Records | Removes undo records older than **Older Than (Hours)** (default 336). | n8n API |
+| Check Chain | One item per value stream: whether n8n runs its whole chain, with the gaps per step and a Markdown `report`. **Routes** take the rows of your route table from any store. | MCP OAuth2, n8n API |
 
 ### Approval Seal (`approvalSeal`)
 

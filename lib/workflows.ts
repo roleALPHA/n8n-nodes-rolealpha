@@ -269,6 +269,7 @@ function declaredInputs(nodes: N8nNode[]): string[] | null {
 }
 
 /** Whether a text names this custom ID, and not just a longer one that starts the same. */
+export const namesCustomId = (text: string, customId: string): boolean => names(text, customId);
 const names = (text: string, customId: string) => new RegExp(`(?<![\\w:-])${customId.replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')}(?![\\w:-])`).test(text);
 
 /** All workflows that are not managed: what they start on, and whether they name the step already. */

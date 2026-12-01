@@ -1,7 +1,8 @@
 import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodeProperties, INodeType, INodeTypeDescription } from 'n8n-workflow';
 import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 import { McpClient, type HttpReply } from '../../lib/mcp';
-import { McpGraphSource } from '../../lib/graph';
+import { findStepByCustomId, McpGraphSource } from '../../lib/graph';
+import { checkChain, getValueStream, listValueStreams, normalizeRoutes, servingWorkflows, valueStreamsOf, type Language } from '../../lib/chain';
 import { boundEntities, detectChanges, ENTITY_TYPES, MAX_PROPOSE_TRIES, RUNTIME_RELATIONSHIPS, withRetries, type EntityChange, type FeedState, type RetryEntry } from '../../lib/changes';
 import {
 	affectedWorkflows,
@@ -38,8 +39,8 @@ import { AUTONOMY_PREFIX, autonomyEntities, autonomyForAll, classifyRisk, decide
 import { buildDigest, type DigestEntry } from '../../lib/digest';
 
 const show = (operation: string[]) => ({ show: { operation } });
-const MCP_OPS = ['detectChanges', 'propose'];
-const N8N_OPS = ['detectChanges', 'listWorkflows', 'propose', 'createDraft', 'readDraft', 'applyDraft', 'discardDraft', 'undo', 'pruneUndo'];
+const MCP_OPS = ['detectChanges', 'propose', 'checkChain'];
+const N8N_OPS = ['detectChanges', 'listWorkflows', 'propose', 'createDraft', 'readDraft', 'applyDraft', 'discardDraft', 'undo', 'pruneUndo', 'checkChain'];
 const TOKEN_OPS = ['issueTokens', 'verifyToken', 'buildDigest'];
 
 const properties: INodeProperties[] = [
@@ -49,6 +50,7 @@ const properties: INodeProperties[] = [
 		type: 'options',
 		noDataExpression: true,
 		options: [
+			{ name: 'Check Chain', value: 'checkChain', action: 'Check whether n8n runs the whole chain of a value stream', description: 'Compares the steps of each value stream in roleALPHA with what starts them in n8n (frequency, routes, workflows) and who does them; names every gap per step, without a model' },
 			{ name: 'Detect Changes', value: 'detectChanges', action: 'Detect new, changed and removed entities', description: 'Asks roleALPHA what changed since the last run (list_changes) and keeps what matters for the workflows' },
 			{ name: 'List Workflows', value: 'listWorkflows', action: 'List managed workflows', description: 'The n8n workflows bound to roleALPHA entities, with their credentials' },
 			{ name: 'Propose', value: 'propose', action: 'Propose a workflow change with a model', description: 'Asks the attached model what a change means for the workflows and checks the answer' },
@@ -136,6 +138,69 @@ const properties: INodeProperties[] = [
 				default: '',
 				placeholder: '2026-11-01T00:00:00Z',
 				description: 'Only without a cursor: report changes from this time on. Empty: start now and report nothing from before.',
+			},
+		],
+	},
+
+	// ---------------------------------------------------------------- chain
+	{
+		displayName: 'Value Streams',
+		name: 'valueStreams',
+		type: 'string',
+		default: '',
+		placeholder: 'sales:wertstrom-inbound, 243ff747-…',
+		description: 'Comma-separated UUIDs or custom IDs of value streams. Empty: those the changes touch, or else every value stream of the organisation.',
+		displayOptions: show(['checkChain']),
+	},
+	{
+		displayName: 'Changes',
+		name: 'chainChanges',
+		type: 'json',
+		default: '',
+		description: 'Optional: the changes of Detect Changes; then only the value streams above them are checked',
+		displayOptions: show(['checkChain']),
+	},
+	{
+		displayName: 'Routes',
+		name: 'routes',
+		type: 'json',
+		default: '={{ [] }}',
+		description: 'Rows of your route table in any store: an event of a system starts a step. Columns: event, or source/collection plus state/status; step (custom ID); action (run, or decide/card).',
+		displayOptions: show(['checkChain']),
+	},
+	{
+		displayName: 'Options',
+		name: 'chainOptions',
+		type: 'collection',
+		placeholder: 'Add Option',
+		default: {},
+		displayOptions: show(['checkChain']),
+		options: [
+			{
+				displayName: 'Language',
+				name: 'language',
+				type: 'options',
+				options: [
+					{ name: 'English', value: 'en' },
+					{ name: 'German', value: 'de' },
+				],
+				default: 'en',
+				description: 'Language of the messages and the report',
+			},
+			{
+				displayName: 'Max Steps',
+				name: 'maxSteps',
+				type: 'number',
+				default: 200,
+				typeOptions: { minValue: 1, maxValue: 1000 },
+				description: 'Per value stream',
+			},
+			{
+				displayName: 'Scheduler Covers Frequency',
+				name: 'schedulerCoversFrequency',
+				type: 'boolean',
+				default: true,
+				description: 'Whether a generic scheduler starts every step with a frequency',
 			},
 		],
 	},
@@ -534,6 +599,50 @@ export class RoleAlphaWorkflowBuilder implements INodeType {
 		if (operation === 'pruneUndo') {
 			const res = await pruneUndo(api!, Number(this.getNodeParameter('olderThanHours', 0, 336)) || 336);
 			return [[{ json: res as unknown as IDataObject }]];
+		}
+
+		if (operation === 'checkChain') {
+			const opts = this.getNodeParameter('chainOptions', 0, {}) as IDataObject;
+			const language: Language = opts.language === 'de' ? 'de' : 'en';
+			const g = getGraph(0);
+			const wanted = String(this.getNodeParameter('valueStreams', 0, '') ?? '').split(',').map((v) => v.trim()).filter(Boolean);
+			const changes = parseJsonParam(this, 'chainChanges', 0);
+			const changed = (Array.isArray(changes) ? changes : (changes as { changes?: unknown[] } | undefined)?.changes ?? [])
+				.map((c) => asChange(c))
+				.filter((c): c is EntityChange => !!c && c.change !== 'removed' && /process|value creation/i.test(c.entityType))
+				.map((c) => c.uuid);
+			let notice: string | null = null;
+			let roots: string[];
+			if (wanted.length > 0) {
+				roots = [];
+				for (const v of wanted) {
+					if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) roots.push(v.toLowerCase());
+					else {
+						const hit = await findStepByCustomId(g, v);
+						if (!hit) throw new NodeOperationError(this.getNode(), `No value stream with custom ID "${v}"`);
+						roots.push(hit.uuid);
+					}
+				}
+			} else if (changes !== undefined) {
+				roots = await valueStreamsOf(g, changed);
+			} else {
+				const listed = await listValueStreams(g);
+				roots = listed.roots.map((r) => r.uuid);
+				notice = listed.notice;
+			}
+			const raw = await api!.listWorkflows();
+			const routes = normalizeRoutes(parseJsonParam(this, 'routes', 0));
+			const results: INodeExecutionData[] = [];
+			for (const uuid of roots) {
+				const stream = await getValueStream(g, uuid, { maxSteps: typeof opts.maxSteps === 'number' ? opts.maxSteps : 200 });
+				const check = checkChain(stream, { routes, workflows: servingWorkflows(raw, stream.steps), schedulerCoversFrequency: opts.schedulerCoversFrequency !== false, language });
+				results.push({ json: { ...check, ...(notice ? { notice } : {}) } as unknown as IDataObject });
+			}
+			if (results.length === 0 && changes === undefined) {
+				const message = language === 'de' ? 'In roleALPHA ist kein Wertstrom zu sehen.' : 'No value stream can be seen in roleALPHA.';
+				results.push({ json: { ok: false, errors: 1, warnings: 0, steps: [], gaps: [{ code: 'no_steps', severity: 'error', stepUuid: null, stepName: null, message }], report: `❌ ${message}${notice ? `\n\n${notice}` : ''}`, ...(notice ? { notice } : {}) } });
+			}
+			return [results];
 		}
 
 		if (operation === 'listWorkflows') {
