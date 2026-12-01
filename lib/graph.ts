@@ -27,6 +27,8 @@ export interface Relationship {
 	uuid: string;
 	name: string;
 	entityType: string;
+	/** Attributes set on the relationship, e.g. `ausgang` on DEPENDS_ON out of a gate. */
+	attributes?: Record<string, unknown>;
 }
 
 export interface SearchHit {
@@ -40,6 +42,8 @@ export interface GraphSource {
 	details(uuid: string): Promise<EntityDetails>;
 	relationships(uuid: string): Promise<Relationship[]>;
 	search(query: string, entityType?: string): Promise<SearchHit[]>;
+	/** Every entity of a type (uuid, name), where the source can list them. */
+	list?(entityType: string): Promise<{ entities: SearchHit[]; notice: string | null }>;
 }
 
 export interface EntityRef {
@@ -151,14 +155,18 @@ export function toDetails(raw: unknown, uuid: string): EntityDetails {
 export function toRelationships(raw: unknown): Relationship[] {
 	return list(raw, ['relationships', 'items', 'results'])
 		.map(obj)
-		.map((r) => ({
-			id: (r.relationshipId ?? r.id) as string | number | undefined,
-			type: str(r.relationType ?? r.type) ?? '',
-			direction: (str(r.direction) === 'incoming' ? 'incoming' : 'outgoing') as Relationship['direction'],
-			uuid: str(r.connectedEntityUuid ?? r.entityUuid ?? r.uuid) ?? '',
-			name: str(r.connectedEntityName ?? r.name) ?? '',
-			entityType: str(r.connectedEntityType ?? r.entityType) ?? '',
-		}))
+		.map((r) => {
+			const attributes = obj(r.attributes ?? r.attrs ?? r.attrsJsonb);
+			return {
+				id: (r.relationshipId ?? r.id) as string | number | undefined,
+				type: str(r.relationType ?? r.type) ?? '',
+				direction: (str(r.direction) === 'incoming' ? 'incoming' : 'outgoing') as Relationship['direction'],
+				uuid: str(r.connectedEntityUuid ?? r.entityUuid ?? r.uuid) ?? '',
+				name: str(r.connectedEntityName ?? r.name) ?? '',
+				entityType: str(r.connectedEntityType ?? r.entityType) ?? '',
+				...(Object.keys(attributes).length > 0 ? { attributes } : {}),
+			};
+		})
 		.filter((r) => r.uuid !== '' && r.type !== '');
 }
 
@@ -247,6 +255,21 @@ export class McpGraphSource implements GraphSource {
 		const args: Record<string, unknown> = { query, organisation: this.organisation };
 		if (entityType) args.entityType = entityType;
 		return toSearchHits(await this.client.callTool('search_entities', args));
+	}
+
+	/** list_entities, page by page; the notice says when modules are not released for AI. */
+	async list(entityType: string): Promise<{ entities: SearchHit[]; notice: string | null }> {
+		const entities: SearchHit[] = [];
+		let notice: string | null = null;
+		let offset = 0;
+		for (let page = 0; page < 20; page++) {
+			const raw = obj(await this.client.callTool('list_entities', { entityType, offset, organisation: this.organisation }));
+			entities.push(...toSearchHits(raw).map((h) => ({ ...h, entityType: h.entityType || entityType })));
+			notice ??= str(raw.guardrailNotice) ?? str(raw.completenessHint);
+			if (raw.hasMore !== true || typeof raw.nextOffset !== 'number') break;
+			offset = raw.nextOffset;
+		}
+		return { entities, notice };
 	}
 }
 

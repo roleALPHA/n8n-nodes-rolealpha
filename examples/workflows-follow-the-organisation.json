@@ -58,7 +58,7 @@
             {
               "id": "17309c31-3785-5c16-b53e-d9d3f138f25e",
               "name": "organisation",
-              "value": "roleALPHA GmbH",
+              "value": "Your organisation",
               "type": "string"
             },
             {
@@ -154,7 +154,7 @@
         "endpointUrl": "={{ $('Settings').first().json.endpointUrl }}",
         "organisation": "={{ $('Settings').first().json.organisation }}",
         "change": "={{ $json }}",
-        "extraRules": "Systems: Directus (collections are named in the domains of the roles).",
+        "extraRules": "Systems: name your systems here, e.g. which objects and states they have.",
         "maxAttempts": 2,
         "proposeOptions": {
           "runnerWorkflow": "roleALPHA: Runner"
