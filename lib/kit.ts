@@ -23,12 +23,15 @@ import usageTemplate from '../examples/usage.json';
 import chainsTemplate from '../examples/check-the-chains.json';
 import approveTemplate from '../examples/approve-workflow-drafts.json';
 import followTemplate from '../examples/workflows-follow-the-organisation.json';
+import { randomBytes } from 'crypto';
 import { contentHash, N8nApi, readBinding, type N8nConnections, type N8nNode, type N8nWorkflow } from './workflows';
 
 export const KIT_TAG = 'rolealpha-kit';
 export const KIT_NOTE = 'roleALPHA kit';
 export const APPROVAL_PATH = 'rolealpha-workflow-approval';
 export const EVENT_PATH = 'rolealpha-event';
+/** The header systems send to the event router. */
+export const EVENT_HEADER = 'X-RoleAlpha-Key';
 
 /** In the order they are set up: a workflow comes after those it calls. */
 export const KIT_PARTS = ['read', 'draft', 'remember', 'runner', 'scheduler', 'router', 'housekeeping', 'usage', 'chains', 'approve', 'follow'] as const;
@@ -515,6 +518,73 @@ export function planKit(existing: N8nWorkflow[], cfg: KitConfig, opts: PlanOptio
 	return steps;
 }
 
+// ---------------------------------------------------------------- credentials Setup can make itself
+
+/**
+ * Credentials that hold nothing from outside: Setup makes them with random values when none is
+ * picked, under a fixed name, and finds them again on the next run.
+ */
+export const KIT_CREDENTIALS: Record<string, { name: string; parts: KitPart[]; data: () => Record<string, string> }> = {
+	approvalSealApi: { name: 'roleALPHA Approval Seal', parts: ['approve', 'follow'], data: () => ({ key: randomBytes(48).toString('base64url') }) },
+	httpHeaderAuth: { name: 'roleALPHA Event Router', parts: ['router'], data: () => ({ name: EVENT_HEADER, value: randomBytes(32).toString('base64url') }) },
+};
+
+export interface CredentialStep {
+	part: 'credential';
+	name: string;
+	type: string;
+	action: 'picked' | 'exists' | 'create' | 'missing';
+	credentialId: string | null;
+	reason: string;
+	/** Only when Setup just made the event router's key: what the systems send. Shown this once. */
+	header?: { name: string; value: string };
+}
+
+/** The credentials Setup can make: the one picked on the node, else one of the fixed name, else a new one. */
+export async function ensureCredentials(api: N8nApi, picked: Record<string, Credential>, opts: PlanOptions & { create?: boolean } = {}): Promise<{ credentials: Record<string, Credential>; steps: CredentialStep[] }> {
+	const parts = chosen(opts);
+	const credentials: Record<string, Credential> = {};
+	const steps: CredentialStep[] = [];
+	const wanted = Object.entries(KIT_CREDENTIALS).filter(([, k]) => k.parts.some((p) => parts.includes(p)));
+	let have: Array<{ id: string; name: string; type: string }> | null = null;
+	for (const [type, k] of wanted) {
+		if (picked[type]) {
+			steps.push({ part: 'credential', name: picked[type].name, type, action: 'picked', credentialId: picked[type].id, reason: 'Picked on the Setup node.' });
+			continue;
+		}
+		if (have === null) {
+			try {
+				have = await api.listCredentials();
+			} catch (error) {
+				// An n8n whose API cannot list credentials: never make one blindly, it would be made again next time.
+				steps.push({ part: 'credential', name: k.name, type, action: 'missing', credentialId: null, reason: `The n8n API cannot list credentials (${(error as Error).message}); pick one on the Setup node.` });
+				continue;
+			}
+		}
+		const found = have.find((c) => c.type === type && c.name === k.name);
+		if (found) {
+			credentials[type] = { id: found.id, name: found.name };
+			steps.push({ part: 'credential', name: k.name, type, action: 'exists', credentialId: found.id, reason: 'Made by Setup before; used as it is.' });
+		} else if (!opts.create) {
+			steps.push({ part: 'credential', name: k.name, type, action: 'create', credentialId: null, reason: 'New, with a random value.' });
+		} else {
+			const data = k.data();
+			const made = await api.createCredential(k.name, type, data);
+			credentials[type] = { id: made.id, name: made.name };
+			steps.push({
+				part: 'credential',
+				name: k.name,
+				type,
+				action: 'create',
+				credentialId: made.id,
+				reason: type === 'httpHeaderAuth' ? 'New. Every system that sends events sends this header; copy the value now, it is not shown again.' : 'New, with a random key nobody needs to know.',
+				...(type === 'httpHeaderAuth' ? { header: { name: data.name, value: data.value } } : {}),
+			});
+		}
+	}
+	return { credentials, steps };
+}
+
 // ---------------------------------------------------------------- tables
 
 export interface TableStep {
@@ -642,15 +712,18 @@ export async function applyKit(api: N8nApi, cfg: KitConfig, opts: ApplyOptions =
 	return results;
 }
 
-/** Tables first, then the workflows. A preview changes nothing. */
-export async function setUpKit(api: N8nApi, cfg: KitConfig, opts: ApplyOptions & { preview?: boolean } = {}): Promise<Array<TableStep | KitStep | KitResult>> {
+/** Credentials and tables first, then the workflows. A preview changes nothing. */
+export async function setUpKit(api: N8nApi, cfg: KitConfig, opts: ApplyOptions & { preview?: boolean } = {}): Promise<Array<CredentialStep | TableStep | KitStep | KitResult>> {
+	const creds = await ensureCredentials(api, cfg.credentials, { ...opts, create: !opts.preview });
 	const { tables, steps } = await ensureTables(api, { ...opts, create: !opts.preview });
-	const full: KitConfig = { ...cfg, tables: { ...tables, ...(cfg.tables ?? {}) } };
+	const full: KitConfig = { ...cfg, credentials: { ...creds.credentials, ...cfg.credentials }, tables: { ...tables, ...(cfg.tables ?? {}) } };
 	if (opts.preview) {
 		const plan = planKit(await api.listWorkflows(), full, opts);
-		// Tables a preview would create are not missing.
+		// Tables and credentials a preview would create are not missing.
 		const coming = new Set(steps.filter((s) => s.action === 'create').map((s) => s.name));
-		return [...steps, ...plan.map((p) => (p.missingTables ? JSON.parse(JSON.stringify({ ...p, missingTables: p.missingTables.filter((t) => !coming.has(t)).length ? p.missingTables.filter((t) => !coming.has(t)) : undefined })) : p))];
+		const makes = new Set(creds.steps.filter((s) => s.action === 'create').map((s) => s.type));
+		const left = (list: string[] | undefined, gone: Set<string>) => (list && list.filter((x) => !gone.has(x)).length ? list.filter((x) => !gone.has(x)) : undefined);
+		return [...creds.steps, ...steps, ...plan.map((p) => JSON.parse(JSON.stringify({ ...p, missingCredentials: left(p.missingCredentials, makes) ?? [], missingTables: left(p.missingTables, coming) })) as KitStep)];
 	}
-	return [...steps, ...(await applyKit(api, full, opts))];
+	return [...creds.steps, ...steps, ...(await applyKit(api, full, opts))];
 }

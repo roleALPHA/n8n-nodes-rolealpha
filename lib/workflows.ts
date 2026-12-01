@@ -985,6 +985,28 @@ export class N8nApi {
 		return out;
 	}
 
+	/** All credentials the API key may see (id, name, type; never their data). */
+	async listCredentials(): Promise<Array<{ id: string; name: string; type: string }>> {
+		const out: Array<{ id: string; name: string; type: string }> = [];
+		let cursor: string | undefined;
+		for (let page = 0; page < 50; page++) {
+			const qs: Record<string, string | number> = { limit: 100 };
+			if (cursor) qs.cursor = cursor;
+			const res = obj(await this.request('GET', '/credentials', undefined, qs));
+			for (const c of Array.isArray(res.data) ? res.data : []) out.push({ id: String(obj(c).id ?? ''), name: String(obj(c).name ?? ''), type: String(obj(c).type ?? '') });
+			cursor = typeof res.nextCursor === 'string' && res.nextCursor !== '' ? res.nextCursor : undefined;
+			if (!cursor) break;
+		}
+		return out;
+	}
+
+	async createCredential(name: string, type: string, data: Record<string, unknown>): Promise<{ id: string; name: string; type: string }> {
+		const res = obj(await this.request('POST', '/credentials', { name, type, data }));
+		const id = String(res.id ?? '');
+		if (!id) throw new Error(`n8n did not return an ID for the credential ${name}`);
+		return { id, name: String(res.name ?? name), type };
+	}
+
 	/** All data tables of the instance (id and name). */
 	async listDataTables(): Promise<Array<{ id: string; name: string }>> {
 		const out: Array<{ id: string; name: string }> = [];

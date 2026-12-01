@@ -35,11 +35,11 @@ export class RoleAlphaSetup implements INodeType {
 		credentials: [
 			{ name: 'mcpOAuth2Api', required: true },
 			{ name: 'n8nApi', required: true },
-			{ name: 'approvalSealApi', required: true },
+			// Approval Seal and the event router's header: Setup makes them itself when none is picked.
+			{ name: 'approvalSealApi', required: false },
 			{ name: 'smtp', required: true },
 			{ name: 'anthropicApi', required: true, displayOptions: { show: { modelProvider: ['anthropic'] } } },
 			{ name: 'openAiApi', required: true, displayOptions: { show: { modelProvider: ['openai'] } } },
-			// The header the systems send to the event router; without it the router is set up but not activated.
 			{ name: 'httpHeaderAuth', required: false },
 		],
 		properties: [
@@ -252,7 +252,7 @@ export class RoleAlphaSetup implements INodeType {
 			const c = picked[type];
 			if (c?.id) credentials[type] = { id: c.id, name: c.name };
 		}
-		const missing = ['mcpOAuth2Api', 'n8nApi', 'approvalSealApi', 'smtp', MODEL_CREDENTIAL[provider]].filter((t) => !credentials[t]);
+		const missing = ['mcpOAuth2Api', 'n8nApi', 'smtp', MODEL_CREDENTIAL[provider]].filter((t) => !credentials[t]);
 		if (missing.length > 0) throw new NodeOperationError(this.getNode(), `Pick these credentials on this node first: ${missing.join(', ')}`);
 
 		const cfg: KitConfig = {

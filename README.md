@@ -930,13 +930,19 @@ n8n runs no code of a community package at install, so the package cannot create
 itself. The **roleALPHA Setup** node does it in one run:
 
 1. Install the package (above).
-2. Create the credentials once:
+2. Create the four credentials that hold something from outside:
    - **MCP OAuth2 API** for roleALPHA (see [Setting up the roleALPHA credential](#setting-up-the-rolealpha-credential));
    - **n8n API** for this n8n;
-   - **Approval Seal API** with a random key;
    - **SMTP**;
-   - **Anthropic** or **OpenAI**;
-   - **Header Auth** for the webhook of the event router (a name such as `X-RoleAlpha-Key` and a long random value); the systems that send events use the same header.
+   - **Anthropic** or **OpenAI**.
+
+   Setup makes the other two itself, with random values, unless you pick your own on the node:
+   - **roleALPHA Approval Seal**, the key of approval and undo links, which nobody needs to know;
+   - **roleALPHA Event Router**, the header `X-RoleAlpha-Key` that systems send with their events.
+     Its value appears once, in the output of the Set Up run that made it (`header`): copy it into
+     the systems then, n8n does not show it again.
+
+   A second run finds both by their names and makes nothing twice.
 3. Create a new workflow with a **Manual Trigger** and the node **roleALPHA Setup**.
 4. On the Setup node, pick the credentials and fill in:
    - **Organisation**;
