@@ -9,9 +9,12 @@ after a change in the model, and is every step of the chain still covered?*
 whatever roleALPHA knows as an EA application (`SUPPORTED_BY`): a database, a CRM, a ticket
 system, a mailbox. An entry or exit is an event of such a system, written as
 `<object>:<state>` (e.g. `ticket:new`, `order:approved`, `lead:qualified`). People decide
-through whatever channel the tenant uses (mail, chat card, form). The same package runs for
-roleALPHA GmbH and for modas; only the model in roleALPHA and the adapters to the systems
-differ.
+through whatever channel the tenant uses (mail, chat card, form).
+
+**One installation per organisation.** Every organisation runs its own n8n instance against
+its own tenant in roleALPHA (roleALPHA GmbH and modas, for example, share neither). The package is
+the only thing they share. Organisation, endpoints, credentials, internal hosts, route table,
+governing step and autonomy policies belong to each installation and its tenant.
 
 ## What "the chain" is
 
