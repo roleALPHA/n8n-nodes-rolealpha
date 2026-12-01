@@ -19,18 +19,22 @@ import runnerTemplate from '../examples/agent-runner.json';
 import schedulerTemplate from '../examples/agent-scheduler.json';
 import routerTemplate from '../examples/event-router.json';
 import housekeepingTemplate from '../examples/housekeeping.json';
+import usageTemplate from '../examples/usage.json';
 import chainsTemplate from '../examples/check-the-chains.json';
 import approveTemplate from '../examples/approve-workflow-drafts.json';
 import followTemplate from '../examples/workflows-follow-the-organisation.json';
+import { randomBytes } from 'crypto';
 import { contentHash, N8nApi, readBinding, type N8nConnections, type N8nNode, type N8nWorkflow } from './workflows';
 
 export const KIT_TAG = 'rolealpha-kit';
 export const KIT_NOTE = 'roleALPHA kit';
 export const APPROVAL_PATH = 'rolealpha-workflow-approval';
 export const EVENT_PATH = 'rolealpha-event';
+/** The header systems send to the event router. */
+export const EVENT_HEADER = 'X-RoleAlpha-Key';
 
 /** In the order they are set up: a workflow comes after those it calls. */
-export const KIT_PARTS = ['read', 'draft', 'remember', 'runner', 'scheduler', 'router', 'housekeeping', 'chains', 'approve', 'follow'] as const;
+export const KIT_PARTS = ['read', 'draft', 'remember', 'runner', 'scheduler', 'router', 'housekeeping', 'usage', 'chains', 'approve', 'follow'] as const;
 export type KitPart = (typeof KIT_PARTS)[number];
 
 const TEMPLATES: Record<KitPart, N8nWorkflow> = {
@@ -41,6 +45,7 @@ const TEMPLATES: Record<KitPart, N8nWorkflow> = {
 	scheduler: schedulerTemplate as unknown as N8nWorkflow,
 	router: routerTemplate as unknown as N8nWorkflow,
 	housekeeping: housekeepingTemplate as unknown as N8nWorkflow,
+	usage: usageTemplate as unknown as N8nWorkflow,
 	chains: chainsTemplate as unknown as N8nWorkflow,
 	approve: approveTemplate as unknown as N8nWorkflow,
 	follow: followTemplate as unknown as N8nWorkflow,
@@ -61,6 +66,8 @@ export const KIT_TABLES: Record<string, Column[]> = {
 	'roleALPHA Last Runs': [...text('agent_uuid', 'step_uuid', 'last_run_at', 'execution_id'), num('failures'), ...text('failed_at', 'previous_run_at')],
 	'roleALPHA Memory': text('role_uuid', 'step_uuid', 'record_keys', 'topic', 'fact', 'agent_uuid', 'run_id', 'at', 'expires_at'),
 	'roleALPHA Routes': text('source', 'state', 'step', 'action'),
+	'roleALPHA Knowledge': [...text('path', 'entity', 'uuid', 'name', 'content'), num('version')],
+	'roleALPHA Prices': [...text('model'), num('input'), num('output'), num('cacheRead'), num('cacheWrite'), ...text('currency', 'asOf')],
 };
 
 export interface Credential {
@@ -99,6 +106,11 @@ export interface KitConfig {
 	tables?: Record<string, string>;
 	/** The organisation's own workflows the runner offers as tools. */
 	agentTools?: AgentTool[];
+	/**
+	 * A workflow of the organisation's own that asks the people deciding on a step, e.g. with chat
+	 * cards. Without one the event router asks them by mail.
+	 */
+	decisionWorkflow?: AgentTool | null;
 	/** Cron of the daily chain check. */
 	chainSchedule: string;
 	version: string;
@@ -229,6 +241,50 @@ function addAgentTools(wf: N8nWorkflow, tools: AgentTool[]): void {
 	});
 }
 
+/** What a decision workflow can get, by the name of its input. */
+const DECISION_CONTEXT: Record<string, string> = {
+	stepCustomId: "={{ $('Matching Steps').item.json.stepCustomId }}",
+	stepUuid: '={{ $json.stepUuid }}',
+	event: "={{ $('Normalize Event').first().json.event }}",
+	source: "={{ $('Normalize Event').first().json.source }}",
+	state: "={{ $('Normalize Event').first().json.state }}",
+	keys: "={{ ($('Normalize Event').first().json.keys || []).join(',') }}",
+	deciders: '={{ JSON.stringify(($json.roles || []).map(r => ({ role: r.name, roleUuid: r.uuid, persons: ((r.holders || {}).persons || []).map(p => ({ name: p.name, email: p.email })) }))) }}',
+	basis: '={{ $json.basis }}',
+	organisation: "={{ $('Settings').first().json.organisation }}",
+	language: "={{ $('Settings').first().json.language }}",
+};
+
+/** Decisions go to the organisation's own workflow (e.g. chat cards) instead of a mail. */
+function handOverDecisions(wf: N8nWorkflow, target: AgentTool): void {
+	const MAIL = ['Deciding Roles', 'Persons', 'Has an Address?', 'Ask to Decide'];
+	const who = byName(wf, 'Who Decides');
+	if (!who) return;
+	wf.nodes = wf.nodes.filter((n) => !MAIL.includes(n.name));
+	for (const name of MAIL) delete wf.connections[name];
+	wf.nodes.push({
+		name: 'Hand Over Decision',
+		type: 'n8n-nodes-base.executeWorkflow',
+		typeVersion: 1.3,
+		position: [who.position[0] + 220, who.position[1]],
+		parameters: {
+			mode: 'each',
+			source: 'database',
+			workflowId: { __rl: true, mode: 'id', value: target.id, cachedResultName: target.name },
+			workflowInputs: {
+				mappingMode: 'defineBelow',
+				value: Object.fromEntries(target.inputs.map((input) => [input, DECISION_CONTEXT[input] ?? ''])),
+				matchingColumns: [],
+				schema: target.inputs.map((input) => ({ id: input, displayName: input, required: false, defaultMatch: false, display: true, type: 'string', canBeUsedToMatch: true })),
+				attemptToConvertTypes: false,
+				convertFieldsToString: true,
+			},
+			options: { waitForSubWorkflow: false },
+		},
+	});
+	wf.connections['Who Decides'] = { main: [[{ node: 'Hand Over Decision', type: 'main', index: 0 }]] };
+}
+
 export interface KitWorkflow {
 	workflow: N8nWorkflow;
 	/** Credential types the workflow needs and Setup was not given. */
@@ -265,6 +321,8 @@ export function kitWorkflow(part: KitPart, cfg: KitConfig, refs: Record<string, 
 
 	for (const n of [...wf.nodes]) {
 		const p = params(n);
+		// A read of an empty table still goes on: n8n would end the run there without a word.
+		if (n.type === 'n8n-nodes-base.dataTable' && p.operation === 'get') (n as N8nNode & { alwaysOutputData?: boolean }).alwaysOutputData = true;
 		// The roleALPHA endpoint, where a node names it plainly (an expression reads Settings).
 		if (/rolealpha\.roleAlpha(WorkflowBuilder)?$/.test(n.type) && typeof p.endpointUrl === 'string' && !p.endpointUrl.startsWith('=')) p.endpointUrl = cfg.endpointUrl;
 		// The kit's tables, by name.
@@ -296,6 +354,7 @@ export function kitWorkflow(part: KitPart, cfg: KitConfig, refs: Record<string, 
 	}
 
 	if (part === 'runner') addAgentTools(wf, cfg.agentTools ?? []);
+	if (part === 'router' && cfg.decisionWorkflow) handOverDecisions(wf, cfg.decisionWorkflow);
 	if (part === 'follow') {
 		const p = params(byName(wf, 'Propose'));
 		const runner = cfg.runnerWorkflow || (refs[KIT_NAMES.runner] ? KIT_NAMES.runner : '');
@@ -459,6 +518,73 @@ export function planKit(existing: N8nWorkflow[], cfg: KitConfig, opts: PlanOptio
 	return steps;
 }
 
+// ---------------------------------------------------------------- credentials Setup can make itself
+
+/**
+ * Credentials that hold nothing from outside: Setup makes them with random values when none is
+ * picked, under a fixed name, and finds them again on the next run.
+ */
+export const KIT_CREDENTIALS: Record<string, { name: string; parts: KitPart[]; data: () => Record<string, string> }> = {
+	approvalSealApi: { name: 'roleALPHA Approval Seal', parts: ['approve', 'follow'], data: () => ({ key: randomBytes(48).toString('base64url') }) },
+	httpHeaderAuth: { name: 'roleALPHA Event Router', parts: ['router'], data: () => ({ name: EVENT_HEADER, value: randomBytes(32).toString('base64url') }) },
+};
+
+export interface CredentialStep {
+	part: 'credential';
+	name: string;
+	type: string;
+	action: 'picked' | 'exists' | 'create' | 'missing';
+	credentialId: string | null;
+	reason: string;
+	/** Only when Setup just made the event router's key: what the systems send. Shown this once. */
+	header?: { name: string; value: string };
+}
+
+/** The credentials Setup can make: the one picked on the node, else one of the fixed name, else a new one. */
+export async function ensureCredentials(api: N8nApi, picked: Record<string, Credential>, opts: PlanOptions & { create?: boolean } = {}): Promise<{ credentials: Record<string, Credential>; steps: CredentialStep[] }> {
+	const parts = chosen(opts);
+	const credentials: Record<string, Credential> = {};
+	const steps: CredentialStep[] = [];
+	const wanted = Object.entries(KIT_CREDENTIALS).filter(([, k]) => k.parts.some((p) => parts.includes(p)));
+	let have: Array<{ id: string; name: string; type: string }> | null = null;
+	for (const [type, k] of wanted) {
+		if (picked[type]) {
+			steps.push({ part: 'credential', name: picked[type].name, type, action: 'picked', credentialId: picked[type].id, reason: 'Picked on the Setup node.' });
+			continue;
+		}
+		if (have === null) {
+			try {
+				have = await api.listCredentials();
+			} catch (error) {
+				// An n8n whose API cannot list credentials: never make one blindly, it would be made again next time.
+				steps.push({ part: 'credential', name: k.name, type, action: 'missing', credentialId: null, reason: `The n8n API cannot list credentials (${(error as Error).message}); pick one on the Setup node.` });
+				continue;
+			}
+		}
+		const found = have.find((c) => c.type === type && c.name === k.name);
+		if (found) {
+			credentials[type] = { id: found.id, name: found.name };
+			steps.push({ part: 'credential', name: k.name, type, action: 'exists', credentialId: found.id, reason: 'Made by Setup before; used as it is.' });
+		} else if (!opts.create) {
+			steps.push({ part: 'credential', name: k.name, type, action: 'create', credentialId: null, reason: 'New, with a random value.' });
+		} else {
+			const data = k.data();
+			const made = await api.createCredential(k.name, type, data);
+			credentials[type] = { id: made.id, name: made.name };
+			steps.push({
+				part: 'credential',
+				name: k.name,
+				type,
+				action: 'create',
+				credentialId: made.id,
+				reason: type === 'httpHeaderAuth' ? 'New. Every system that sends events sends this header; copy the value now, it is not shown again.' : 'New, with a random key nobody needs to know.',
+				...(type === 'httpHeaderAuth' ? { header: { name: data.name, value: data.value } } : {}),
+			});
+		}
+	}
+	return { credentials, steps };
+}
+
 // ---------------------------------------------------------------- tables
 
 export interface TableStep {
@@ -586,15 +712,18 @@ export async function applyKit(api: N8nApi, cfg: KitConfig, opts: ApplyOptions =
 	return results;
 }
 
-/** Tables first, then the workflows. A preview changes nothing. */
-export async function setUpKit(api: N8nApi, cfg: KitConfig, opts: ApplyOptions & { preview?: boolean } = {}): Promise<Array<TableStep | KitStep | KitResult>> {
+/** Credentials and tables first, then the workflows. A preview changes nothing. */
+export async function setUpKit(api: N8nApi, cfg: KitConfig, opts: ApplyOptions & { preview?: boolean } = {}): Promise<Array<CredentialStep | TableStep | KitStep | KitResult>> {
+	const creds = await ensureCredentials(api, cfg.credentials, { ...opts, create: !opts.preview });
 	const { tables, steps } = await ensureTables(api, { ...opts, create: !opts.preview });
-	const full: KitConfig = { ...cfg, tables: { ...tables, ...(cfg.tables ?? {}) } };
+	const full: KitConfig = { ...cfg, credentials: { ...creds.credentials, ...cfg.credentials }, tables: { ...tables, ...(cfg.tables ?? {}) } };
 	if (opts.preview) {
 		const plan = planKit(await api.listWorkflows(), full, opts);
-		// Tables a preview would create are not missing.
+		// Tables and credentials a preview would create are not missing.
 		const coming = new Set(steps.filter((s) => s.action === 'create').map((s) => s.name));
-		return [...steps, ...plan.map((p) => (p.missingTables ? JSON.parse(JSON.stringify({ ...p, missingTables: p.missingTables.filter((t) => !coming.has(t)).length ? p.missingTables.filter((t) => !coming.has(t)) : undefined })) : p))];
+		const makes = new Set(creds.steps.filter((s) => s.action === 'create').map((s) => s.type));
+		const left = (list: string[] | undefined, gone: Set<string>) => (list && list.filter((x) => !gone.has(x)).length ? list.filter((x) => !gone.has(x)) : undefined);
+		return [...creds.steps, ...steps, ...plan.map((p) => JSON.parse(JSON.stringify({ ...p, missingCredentials: left(p.missingCredentials, makes) ?? [], missingTables: left(p.missingTables, coming) })) as KitStep)];
 	}
-	return [...steps, ...(await applyKit(api, full, opts))];
+	return [...creds.steps, ...steps, ...(await applyKit(api, full, opts))];
 }

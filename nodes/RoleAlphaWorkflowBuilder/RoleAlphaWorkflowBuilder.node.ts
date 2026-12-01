@@ -37,10 +37,11 @@ import {
 import { issueToken, verifyToken } from '../../lib/approvalToken';
 import { AUTONOMY_PREFIX, autonomyEntities, autonomyForAll, classifyRisk, decideAuto, DEFAULT_MAX_AUTO_PER_PASS, limitPass, type Autonomy, type AutonomyLevel } from '../../lib/autonomy';
 import { buildDigest, type DigestEntry } from '../../lib/digest';
+import { collectRunUsage } from '../../lib/usage';
 
 const show = (operation: string[]) => ({ show: { operation } });
 const MCP_OPS = ['detectChanges', 'propose', 'checkChain'];
-const N8N_OPS = ['detectChanges', 'listWorkflows', 'propose', 'createDraft', 'readDraft', 'applyDraft', 'discardDraft', 'undo', 'pruneUndo', 'checkChain'];
+const N8N_OPS = ['detectChanges', 'listWorkflows', 'propose', 'createDraft', 'readDraft', 'applyDraft', 'discardDraft', 'undo', 'pruneUndo', 'checkChain', 'collectRunUsage'];
 const TOKEN_OPS = ['issueTokens', 'verifyToken', 'buildDigest'];
 
 const properties: INodeProperties[] = [
@@ -54,6 +55,7 @@ const properties: INodeProperties[] = [
 			{ name: 'Detect Changes', value: 'detectChanges', action: 'Detect new, changed and removed entities', description: 'Asks roleALPHA what changed since the last run (list_changes) and keeps what matters for the workflows' },
 			{ name: 'List Workflows', value: 'listWorkflows', action: 'List managed workflows', description: 'The n8n workflows bound to roleALPHA entities, with their credentials' },
 			{ name: 'Propose', value: 'propose', action: 'Propose a workflow change with a model', description: 'Asks the attached model what a change means for the workflows and checks the answer' },
+			{ name: 'Collect Run Usage', value: 'collectRunUsage', action: 'Collect what the runs of the runner consumed', description: 'Tokens per finished run of the runner, read from its executions behind a cursor, for Report Usage' },
 			{ name: 'Create Draft', value: 'createDraft', action: 'Create an inactive draft from a proposal', description: 'Stores a checked proposal as an inactive draft workflow that waits for approval' },
 			{ name: 'Read Draft', value: 'readDraft', action: 'Read what a draft changes', description: 'Action, target, the changes against the target, and whether Code nodes change, so the approval can go to the right step' },
 			{ name: 'Apply Draft', value: 'applyDraft', action: 'Apply an approved draft', description: 'Creates, updates or deactivates the workflow; refuses if the draft or the target changed' },
@@ -140,6 +142,26 @@ const properties: INodeProperties[] = [
 				description: 'Only without a cursor: report changes from this time on. Empty: start now and report nothing from before.',
 			},
 		],
+	},
+
+	// ---------------------------------------------------------------- usage
+	{
+		displayName: 'Runner Workflow',
+		name: 'usageRunner',
+		type: 'string',
+		default: 'roleALPHA: Runner',
+		required: true,
+		description: 'Name or ID of the runner whose executions are counted',
+		displayOptions: show(['collectRunUsage']),
+	},
+	{
+		displayName: 'Max Executions',
+		name: 'usageMax',
+		type: 'number',
+		default: 100,
+		typeOptions: { minValue: 1, maxValue: 500 },
+		description: 'Per run of this node; the rest is counted next time',
+		displayOptions: show(['collectRunUsage']),
 	},
 
 	// ---------------------------------------------------------------- chain
@@ -619,6 +641,17 @@ export class RoleAlphaWorkflowBuilder implements INodeType {
 			const retry = (this.getWorkflowStaticData('global') as { proposeRetry?: Record<string, RetryEntry> }).proposeRetry;
 			const changes = withRetries(res.changes, retry);
 			return [[{ json: { ...json, changes, retried: changes.length - res.changes.length, bound: workflows.filter((w) => !w.isDraft).length } as unknown as IDataObject }]];
+		}
+
+		if (operation === 'collectRunUsage') {
+			const ref = String(this.getNodeParameter('usageRunner', 0, 'roleALPHA: Runner') ?? '').trim();
+			const runner = (await api!.listWorkflows()).find((w) => w.id === ref || w.name === ref);
+			if (!runner) throw new NodeOperationError(this.getNode(), `No workflow named or with the ID "${ref}"`);
+			// Kept only after the run: a failed read counts the same executions again next time.
+			const store = this.getWorkflowStaticData('node') as { usageCursor?: string };
+			const res = await collectRunUsage(api!, await api!.get(runner.id!), store.usageCursor, { max: Number(this.getNodeParameter('usageMax', 0, 100)) || 100 });
+			store.usageCursor = res.cursor;
+			return [res.usage.map((u) => ({ json: u as unknown as IDataObject }))];
 		}
 
 		if (operation === 'pruneUndo') {

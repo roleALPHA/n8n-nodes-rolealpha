@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { applyKit, approvalUrl, ensureTables, eventUrl, findAgentTools, KIT_NAMES, KIT_PARTS, KIT_TABLES, KIT_TAG, kitHash, kitWorkflow, planKit, readKit, setUpKit, tablesOf, type KitConfig, type KitPart } from '../lib/kit';
+import { applyKit, approvalUrl, ensureCredentials, ensureTables, EVENT_HEADER, KIT_CREDENTIALS, eventUrl, findAgentTools, KIT_NAMES, KIT_PARTS, KIT_TABLES, KIT_TAG, kitHash, kitWorkflow, planKit, readKit, setUpKit, tablesOf, type KitConfig, type KitPart } from '../lib/kit';
 import { PACKAGE_VERSION } from '../lib/version';
 import { N8nApi, readBinding, type N8nWorkflow } from '../lib/workflows';
 import { RoleAlphaSetup } from '../nodes/RoleAlphaSetup/RoleAlphaSetup.node';
@@ -44,13 +44,24 @@ const targets = (wf: N8nWorkflow, from: string) => (wf.connections[from]?.main ?
 const refsAll = Object.fromEntries(KIT_PARTS.map((p) => [KIT_NAMES[p], `id-${p}`]));
 
 /** A fake n8n API with tags, activation, data tables and archived workflows. */
-function fakeN8n(initial: N8nWorkflow[] = [], opts: { failActivation?: string[]; tables?: Array<{ id: string; name: string }> } = {}) {
+function fakeN8n(initial: N8nWorkflow[] = [], opts: { failActivation?: string[]; tables?: Array<{ id: string; name: string }>; credentials?: Array<{ id: string; name: string; type: string }>; noCredentialList?: boolean } = {}) {
 	const store = new Map(initial.map((w) => [w.id!, structuredClone(w)]));
 	const tables = new Map((opts.tables ?? []).map((t) => [t.id, { ...t, columns: [] as unknown[] }]));
 	const tagIds = new Map<string, string>();
+	const credentials = new Map<string, { id: string; name: string; type: string; data: Record<string, unknown> }>((opts.credentials ?? []).map((c) => [c.id, { ...c, data: {} }]));
 	let next = 1;
 	const api = new N8nApi(async (method, path, body, qs) => {
 		const id = decodeURIComponent(path.split('/')[2] ?? '');
+		if (method === 'GET' && path === '/credentials') {
+			if (opts.noCredentialList) throw new Error('404 not found');
+			return { data: [...credentials.values()].map(({ id: cid, name, type }) => ({ id: cid, name, type })), nextCursor: null };
+		}
+		if (method === 'POST' && path === '/credentials') {
+			const b = body as { name: string; type: string; data: Record<string, unknown> };
+			const c = { id: `cr${credentials.size + 1}`, ...b };
+			credentials.set(c.id, c);
+			return { id: c.id, name: c.name, type: c.type };
+		}
 		if (method === 'GET' && path === '/data-tables') return { data: [...tables.values()].map(({ id: tid, name }) => ({ id: tid, name })), nextCursor: null };
 		if (method === 'POST' && path === '/data-tables') {
 			const b = body as { name: string; columns: unknown[] };
@@ -93,7 +104,7 @@ function fakeN8n(initial: N8nWorkflow[] = [], opts: { failActivation?: string[];
 		if (path.endsWith('/deactivate')) store.get(id)!.active = false;
 		return {};
 	});
-	return { api, store, tables };
+	return { api, store, tables, credentials };
 }
 const byPart = (store: Map<string, N8nWorkflow>, part: KitPart) => [...store.values()].find((w) => readKit(w)?.part === part)!;
 
@@ -149,8 +160,32 @@ test('What is missing is named: tables, kit workflows it calls, credentials', ()
 	assert.deepEqual(made.missingTables.sort(), tablesOf('runner').sort());
 	assert.deepEqual(made.missingWorkflows.sort(), ['roleALPHA: Draft', 'roleALPHA: Read', 'roleALPHA: Remember']);
 	assert.deepEqual(made.missing, ['anthropicApi']);
-	assert.deepEqual(tablesOf('runner').sort(), ['roleALPHA Last Runs', 'roleALPHA Memory', 'roleALPHA Routes', 'roleALPHA Settings', 'roleALPHA Share Cache', 'roleALPHA Waits']);
+	assert.deepEqual(tablesOf('runner').sort(), ['roleALPHA Knowledge', 'roleALPHA Last Runs', 'roleALPHA Memory', 'roleALPHA Routes', 'roleALPHA Settings', 'roleALPHA Share Cache', 'roleALPHA Waits']);
+	assert.deepEqual(tablesOf('remember').sort(), ['roleALPHA Knowledge', 'roleALPHA Memory']);
+	assert.deepEqual(tablesOf('usage'), ['roleALPHA Prices']);
 	assert.deepEqual(tablesOf('chains'), [], 'chains brings its route table from outside');
+});
+
+test('Every read of a table goes on when the table is empty', () => {
+	for (const part of KIT_PARTS) {
+		for (const n of kitWorkflow(part, cfg(), refsAll).workflow.nodes) {
+			if (n.type === 'n8n-nodes-base.dataTable' && (n.parameters as any).operation === 'get') assert.equal((n as any).alwaysOutputData, true, `${part}: ${n.name}`);
+		}
+	}
+});
+
+test('Decisions go by mail, or to the organisation\'s own workflow (e.g. chat cards)', () => {
+	const mail = kitWorkflow('router', cfg(), refsAll).workflow;
+	assert.ok(node(mail, 'Ask to Decide'));
+	assert.deepEqual(targets(mail, 'Who Decides'), ['Deciding Roles']);
+	const cards = kitWorkflow('router', cfg({ decisionWorkflow: { id: 'w-cards', name: 'Teams: Ask to Decide', description: '', inputs: ['stepCustomId', 'keys', 'deciders', 'thread'] } }), refsAll).workflow;
+	for (const gone of ['Deciding Roles', 'Persons', 'Has an Address?', 'Ask to Decide']) assert.equal(node(cards, gone), undefined, gone);
+	assert.deepEqual(targets(cards, 'Who Decides'), ['Hand Over Decision']);
+	const hand = node(cards, 'Hand Over Decision').parameters;
+	assert.equal(hand.workflowId.value, 'w-cards');
+	assert.deepEqual(Object.keys(hand.workflowInputs.value), ['stepCustomId', 'keys', 'deciders', 'thread']);
+	assert.equal(hand.workflowInputs.value.thread, '', 'an input the router does not know stays empty');
+	assert.match(hand.workflowInputs.value.deciders, /persons/);
 });
 
 test('Without a route table the check knows no routes; without the chain workflow nothing calls it', () => {
@@ -192,6 +227,28 @@ test('Agent tools of the organisation are found by name or ID and attached to th
 
 // ---------------------------------------------------------------- setting it up
 
+test('Setup makes the seal key and the event router\'s header itself, once, and finds them again', async () => {
+	const { api, credentials } = fakeN8n();
+	const { httpHeaderAuth: _h, approvalSealApi: _a, ...plain } = CREDS;
+	const first = await ensureCredentials(api, plain, { create: true });
+	assert.deepEqual(first.steps.map((s) => [s.type, s.action, s.name]), [['approvalSealApi', 'create', 'roleALPHA Approval Seal'], ['httpHeaderAuth', 'create', 'roleALPHA Event Router']]);
+	const seal = [...credentials.values()].find((c) => c.type === 'approvalSealApi')!;
+	assert.ok(String(seal.data.key).length >= 32, 'a key long enough for the seal');
+	assert.equal(first.steps[0].header, undefined, 'the seal key is never shown');
+	const hook = first.steps[1].header!;
+	assert.equal(hook.name, EVENT_HEADER);
+	assert.equal(hook.value, [...credentials.values()].find((c) => c.type === 'httpHeaderAuth')!.data.value);
+	const again = await ensureCredentials(api, plain, { create: true });
+	assert.deepEqual(again.steps.map((s) => [s.action, s.header]), [['exists', undefined], ['exists', undefined]], 'found again, the value is not shown twice');
+	assert.equal(credentials.size, 2);
+	const picked = await ensureCredentials(api, CREDS, { create: true, parts: ['router'] });
+	assert.deepEqual(picked.steps.map((s) => [s.type, s.action, s.credentialId]), [['httpHeaderAuth', 'picked', 'c-hook']], 'a picked one wins; only what the parts need');
+	assert.deepEqual((await ensureCredentials(api, plain, { create: true, parts: ['chains'] })).steps, []);
+	const blind = await ensureCredentials(fakeN8n([], { noCredentialList: true }).api, plain, { create: true, parts: ['approve'] });
+	assert.deepEqual(blind.steps.map((s) => s.action), ['missing'], 'without a list nothing is made blindly');
+	assert.deepEqual(Object.keys(KIT_CREDENTIALS), ['approvalSealApi', 'httpHeaderAuth']);
+});
+
 test('Set Up creates the tables, then every workflow in order, wires and activates them; again changes nothing', async () => {
 	const { api, store, tables } = fakeN8n([], { tables: [{ id: 'old', name: 'roleALPHA Settings' }] });
 	const res = await setUpKit(api, cfg({ tables: undefined }));
@@ -200,7 +257,7 @@ test('Set Up creates the tables, then every workflow in order, wires and activat
 	assert.equal(tables.size, Object.keys(KIT_TABLES).length);
 	const waits = [...tables.values()].find((t) => t.name === 'roleALPHA Waits') as any;
 	assert.deepEqual(waits.columns, KIT_TABLES['roleALPHA Waits'], 'created with its columns');
-	const flows = res.filter((r) => r.part !== 'table') as any[];
+	const flows = res.filter((r) => r.part !== 'table' && r.part !== 'credential') as any[];
 	assert.deepEqual(flows.map((r) => [r.part, r.action, r.active]), KIT_PARTS.map((p) => [p, 'create', true]));
 	for (const r of flows) assert.deepEqual([r.missingCredentials, r.missingTables, r.missingWorkflows], [[], undefined, undefined], r.part);
 	const runner = byPart(store, 'runner');
@@ -217,7 +274,7 @@ test('Set Up creates the tables, then every workflow in order, wires and activat
 	}
 
 	const again = await setUpKit(api, cfg({ tables: undefined }));
-	assert.deepEqual(again.filter((r) => r.part !== 'table').map((r) => r.action), KIT_PARTS.map(() => 'unchanged'));
+	assert.deepEqual(again.filter((r) => r.part !== 'table' && r.part !== 'credential').map((r) => r.action), KIT_PARTS.map(() => 'unchanged'));
 	assert.equal(store.size, KIT_PARTS.length);
 	assert.ok(again.filter((r) => r.part === 'table').every((r) => r.action === 'exists'));
 });
@@ -225,7 +282,7 @@ test('Set Up creates the tables, then every workflow in order, wires and activat
 test('A preview creates nothing and names the tables it would create', async () => {
 	const { api, store, tables } = fakeN8n();
 	const res = await setUpKit(api, cfg({ tables: undefined }), { preview: true, parts: ['runner'] });
-	assert.deepEqual(res.map((r) => [r.part, r.action]), [...tablesOf('runner').map(() => ['table', 'create']), ['runner', 'create']]);
+	assert.deepEqual(res.filter((r) => r.part !== 'credential').map((r) => [r.part, r.action]), [...tablesOf('runner').map(() => ['table', 'create']), ['runner', 'create']]);
 	assert.equal((res.at(-1) as any).missingTables, undefined, 'tables about to be created are not missing');
 	assert.deepEqual((res.at(-1) as any).missingWorkflows.sort(), ['roleALPHA: Draft', 'roleALPHA: Read', 'roleALPHA: Remember'], 'tools not set up are named');
 	assert.deepEqual([store.size, tables.size], [0, 0]);
@@ -238,7 +295,7 @@ test('A tool made anew changes the runner that calls it', async () => {
 	const readId = byPart(store, 'read').id!;
 	store.delete(readId);
 	const res = await setUpKit(api, cfg({ tables: undefined }), { parts: ['read', 'draft', 'remember', 'runner'] });
-	assert.deepEqual(res.filter((r) => r.part !== 'table').map((r) => [r.part, r.action]), [['read', 'create'], ['draft', 'unchanged'], ['remember', 'unchanged'], ['runner', 'update']]);
+	assert.deepEqual(res.filter((r) => r.part !== 'table' && r.part !== 'credential').map((r) => [r.part, r.action]), [['read', 'create'], ['draft', 'unchanged'], ['remember', 'unchanged'], ['runner', 'update']]);
 	assert.equal(node(byPart(store, 'runner'), 'rolealpha_read').parameters.workflowId.value, byPart(store, 'read').id);
 });
 
@@ -330,10 +387,10 @@ test('The Setup node previews, sets up, attaches agent tools, and asks for what 
 	const tool: N8nWorkflow = { id: 'w-crm', name: 'CRM Access', active: true, nodes: [{ name: 'Start', type: 'n8n-nodes-base.executeWorkflowTrigger', typeVersion: 1.1, position: [0, 0], parameters: { workflowInputs: { values: [{ name: 'agentUuid' }, { name: 'query' }] } } }], connections: {} };
 	const n8n = fakeN8n([tool]);
 	const [preview] = await new RoleAlphaSetup().execute.call(nodeCtx({ ...base, operation: 'preview' }, n8n));
-	assert.deepEqual(preview.filter((o) => (o.json as any).part !== 'table').map((o) => (o.json as any).action), KIT_PARTS.map(() => 'create'));
+	assert.deepEqual(preview.filter((o) => !['table', 'credential'].includes((o.json as any).part)).map((o) => (o.json as any).action), KIT_PARTS.map(() => 'create'));
 	assert.equal(n8n.store.size, 1, 'a preview changes nothing');
 	const [done] = await new RoleAlphaSetup().execute.call(nodeCtx({ ...base, operation: 'setUp', options: { agentTools: 'CRM Access', parts: ['read', 'draft', 'remember', 'runner', 'follow'] } }, n8n));
-	assert.deepEqual(done.filter((o) => (o.json as any).part !== 'table').map((o) => [(o.json as any).part, (o.json as any).action, (o.json as any).version]), ['read', 'draft', 'remember', 'runner', 'follow'].map((p) => [p, 'create', PACKAGE_VERSION]));
+	assert.deepEqual(done.filter((o) => !['table', 'credential'].includes((o.json as any).part)).map((o) => [(o.json as any).part, (o.json as any).action, (o.json as any).version]), ['read', 'draft', 'remember', 'runner', 'follow'].map((p) => [p, 'create', PACKAGE_VERSION]));
 	const runner = byPart(n8n.store, 'runner');
 	assert.equal(node(runner, 'crm_access').parameters.workflowId.value, 'w-crm');
 	assert.equal(node(byPart(n8n.store, 'follow'), 'Propose').parameters.proposeOptions.internalHosts, 'n8n.example.org');
@@ -342,7 +399,13 @@ test('The Setup node previews, sets up, attaches agent tools, and asks for what 
 	await assert.rejects(new RoleAlphaSetup().execute.call(nodeCtx({ ...base, operation: 'setUp' }, n8n, noMail)), /Pick these credentials on this node first: smtp/);
 	await assert.rejects(new RoleAlphaSetup().execute.call(nodeCtx({ ...base, operation: 'setUp', n8nUrl: 'n8n.example.org' }, n8n)), /public address/);
 	await assert.rejects(new RoleAlphaSetup().execute.call(nodeCtx({ ...base, operation: 'setUp', options: { agentTools: 'Nope' } }, n8n)), /Agent Tools: no workflow named or with the ID Nope/);
-	const { httpHeaderAuth: _h, ...noHook } = CREDS;
-	const [withoutHook] = await new RoleAlphaSetup().execute.call(nodeCtx({ ...base, operation: 'preview', options: { parts: ['router'] } }, n8n, noHook));
-	assert.deepEqual((withoutHook.at(-1)!.json as any).missingCredentials, ['httpHeaderAuth'], 'the router names the header it lacks');
+	const { httpHeaderAuth: _h, approvalSealApi: _a, ...plain } = CREDS;
+	const [withoutHook] = await new RoleAlphaSetup().execute.call(nodeCtx({ ...base, operation: 'preview', options: { parts: ['router', 'approve'] } }, n8n, plain));
+	const j = withoutHook.map((o) => o.json as any);
+	assert.deepEqual(j.filter((x) => x.part === 'credential').map((x) => [x.type, x.action]), [['approvalSealApi', 'create'], ['httpHeaderAuth', 'create']], 'a preview names what Setup would make');
+	assert.deepEqual(j.filter((x) => x.part === 'router' || x.part === 'approve').map((x) => x.missingCredentials), [[], []], 'what Setup makes is not missing');
+	const [made] = await new RoleAlphaSetup().execute.call(nodeCtx({ ...base, operation: 'setUp', options: { parts: ['router', 'approve'] } }, n8n, plain));
+	const router = byPart(n8n.store, 'router');
+	assert.equal(node(router, 'Event').credentials.httpHeaderAuth.name, 'roleALPHA Event Router');
+	assert.equal((made.find((o) => (o.json as any).type === 'httpHeaderAuth')!.json as any).header.name, EVENT_HEADER);
 });

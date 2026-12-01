@@ -712,6 +712,7 @@ Select Pages again with all of them.
 | Build Digest | One mail for one person from the drafts of a run (**Changes**, e.g. from an Aggregate node): `subject`, `html`, `applied`, `waiting`, `expiresAt`. | Approval Seal API |
 | Undo | Takes back a change applied without asking, given `undoId` and `appliedHash` of a verified undo token. Refuses once the workflow changed. | n8n API |
 | Prune Undo Records | Removes undo records older than **Older Than (Hours)** (default 336). | n8n API |
+| Collect Run Usage | The usage of the finished runs of the runner (**Runner Workflow**), behind a cursor kept in the workflow: one item per run with `agentUuid`, `runId`, `model`, `inputTokens`, `outputTokens`, `calls`. The first run starts now. For **Report Usage**. | n8n API |
 | Check Chain | One item per value stream: whether n8n runs its whole chain, with the gaps per step and a Markdown `report`. **Routes** take the rows of your route table from any store. | MCP OAuth2, n8n API |
 
 ### Approval Seal (`approvalSeal`)
@@ -929,13 +930,19 @@ n8n runs no code of a community package at install, so the package cannot create
 itself. The **roleALPHA Setup** node does it in one run:
 
 1. Install the package (above).
-2. Create the credentials once:
+2. Create the four credentials that hold something from outside:
    - **MCP OAuth2 API** for roleALPHA (see [Setting up the roleALPHA credential](#setting-up-the-rolealpha-credential));
    - **n8n API** for this n8n;
-   - **Approval Seal API** with a random key;
    - **SMTP**;
-   - **Anthropic** or **OpenAI**;
-   - **Header Auth** for the webhook of the event router (a name such as `X-RoleAlpha-Key` and a long random value); the systems that send events use the same header.
+   - **Anthropic** or **OpenAI**.
+
+   Setup makes the other two itself, with random values, unless you pick your own on the node:
+   - **roleALPHA Approval Seal**, the key of approval and undo links, which nobody needs to know;
+   - **roleALPHA Event Router**, the header `X-RoleAlpha-Key` that systems send with their events.
+     Its value appears once, in the output of the Set Up run that made it (`header`): copy it into
+     the systems then, n8n does not show it again.
+
+   A second run finds both by their names and makes nothing twice.
 3. Create a new workflow with a **Manual Trigger** and the node **roleALPHA Setup**.
 4. On the Setup node, pick the credentials and fill in:
    - **Organisation**;
@@ -943,7 +950,7 @@ itself. The **roleALPHA Setup** node does it in one run:
    - **Mail From**, **Language**, **Model**.
 5. Run **Preview** to see what it would do, then **Set Up**.
 
-It creates the data tables the workflows need, then ten workflows, filled in and wired:
+It creates the data tables the workflows need, then eleven workflows, filled in and wired:
 
 | Workflow | What it does |
 |---|---|
@@ -952,13 +959,20 @@ It creates the data tables the workflows need, then ten workflows, filled in and
 | **roleALPHA: Scheduler** | Every 15 minutes: starts every step that is due by its frequency for the active agents responsible for it, wakes waits nobody answered, escalates stuck waits by mail to the role that leads the circle. |
 | **roleALPHA: Event Router** | One webhook for all systems at `<n8n URL>/webhook/rolealpha-event`: an event starts the agents of its step, or asks the people deciding on it. |
 | **roleALPHA: Housekeeping** | Every night: removes remembered facts that were replaced, forgotten or have expired. |
+| **roleALPHA: Usage** | Every 15 minutes: what each finished run consumed (tokens of every model call, read from its execution) goes to roleALPHA with **Report Usage**, for the budget of its agent. Prices per model from **roleALPHA Prices**; without a row, tokens only. |
 | **roleALPHA: Check the chains** | Every morning, and after each change the builder sees: does n8n run every step of every value stream? The report goes to whoever is accountable for the value stream, and only when its gaps changed. |
 | **roleALPHA: Approve workflow drafts** | The links in the approval and undo mails, at `<n8n URL>/webhook/rolealpha-workflow-approval`. |
 | **roleALPHA: Workflows follow the organisation** | The Workflow Builder, with the autonomy levels from roleALPHA, the digest and undo. |
 
 The data tables are found by name and created when missing, with their columns: **roleALPHA
-Waits**, **Settings**, **Share Cache**, **Last Runs**, **Memory** and **Routes**. A table that
-exists is used as it is.
+Waits**, **Settings**, **Share Cache**, **Last Runs**, **Memory**, **Knowledge**, **Routes** and
+**Prices**. A table that exists is used as it is.
+
+**Knowledge of roles and circles.** The runner reads the pages in **roleALPHA Knowledge** (one
+row per page: `path`, `entity`, `uuid`, `name`, `content`, `version`) into the prompt, after the
+binding parts. **Remember** with scope `role` or `circle` writes the fact onto the page of the
+role or circle, only if the page still has the version it read; notes on a step or on records
+stay rows in **roleALPHA Memory**. People read and correct the pages right in the data table.
 
 What Setup fills in:
 - in every *Settings* node: organisation, endpoint, governing steps, URLs, sender and time zone;
@@ -979,9 +993,15 @@ credential:
 
 or `{ "source": "ticket", "state": "new", "keys": [4711] }`. The rows of **roleALPHA Routes** say
 which step an event starts: `source`, `state`, `step` (custom ID) and `action`. `run` starts every
-active agent filling a role responsible for the step; `decide` mails the people deciding on the
+active agent filling a role responsible for the step; `decide` asks the people deciding on the
 step, and their decision happens in the system, whose next event comes back. Notation and
 systems are yours: anything that can send an HTTP request is a system.
+
+**Decisions** go by mail by default: not everybody uses a chat tool. With **Decision Workflow**
+the router hands them to a workflow of your own instead, for example one that posts Teams cards.
+It gets, by the names of its inputs: `stepCustomId`, `stepUuid`, `event`, `source`, `state`,
+`keys` (comma-separated), `deciders` (JSON: each deciding role with its persons and addresses),
+`basis`, `organisation` and `language`; an input of another name stays empty.
 
 **Agent tools.** Each name in **Agent Tools** is a workflow of your own with an Execute Workflow
 Trigger. Its description becomes the description of the tool, and its inputs are filled from
@@ -1007,6 +1027,7 @@ part, the package version and the hash of what Setup wrote:
 |---|---|
 | **Parts** | Only some of the workflows. Leave out the builder where another loop already follows the organisation, and the runner, scheduler and router where hand-built ones run. |
 | **Agent Tools** | Your own workflows as tools of the agents (names or IDs). |
+| **Decision Workflow** | Your own workflow that asks the people deciding on a step, e.g. with Teams cards; empty: by mail. |
 | **Route Table** | Another data table with your routes for the chain check; default the kit's **roleALPHA Routes**. |
 | **Time Zone** | Of the scheduler. |
 | **Runner Workflow** | The runner, for the builder's templates. |
@@ -1020,8 +1041,9 @@ What stays with each organisation is what no package can know:
 - **The systems:** the rows of roleALPHA Routes, the senders of events in each system, and the
   agent tools that reach into them.
 
-The runner does not report usage yet, so agent budgets do not count runs of the kit; and
-knowledge pages of roles are not part of the kit (remembered facts are).
+Knowledge pages are written and read, but not yet curated by the kit: new entries collect under
+"Neu" until a person or a curation workflow sorts them in (**Lint Pages**, **Build Curation
+Prompt**, **Check Curation**).
 
 ### Updating
 
