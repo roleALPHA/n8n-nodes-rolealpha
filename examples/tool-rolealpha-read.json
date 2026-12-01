@@ -1,0 +1,86 @@
+{
+  "name": "roleALPHA: Read",
+  "nodes": [
+    {
+      "id": "788cf702-624f-42b6-85bc-5b13cba8d548",
+      "name": "Read Request",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "agentUuid",
+              "type": "string"
+            },
+            {
+              "name": "runId",
+              "type": "string"
+            },
+            {
+              "name": "organisation",
+              "type": "string"
+            },
+            {
+              "name": "tool",
+              "type": "string"
+            },
+            {
+              "name": "toolArgs",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "dc47dabe-f90d-4b86-b752-c031340f3c79",
+      "name": "Read as Agent",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "resource": "tool",
+        "operation": "callTool",
+        "connectAs": "agent",
+        "runAgentUuid": "={{ $json.agentUuid }}",
+        "runId": "={{ $json.runId }}",
+        "endpointUrl": "https://rolealpha.app/api/mcp",
+        "organisation": "={{ $json.organisation }}",
+        "allowedTools": "get_entity_details,get_entity_relationships,search_entities,search_persons,find_responsible",
+        "toolName": "={{ $json.tool }}",
+        "toolArguments": "={{ $json.toolArgs || '{}' }}"
+      },
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Read Request": {
+      "main": [
+        [
+          {
+            "node": "Read as Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

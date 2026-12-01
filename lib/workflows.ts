@@ -969,6 +969,28 @@ export class N8nApi {
 		await this.request('POST', `/workflows/${encodeURIComponent(id)}/deactivate`);
 	}
 
+	/** All data tables of the instance (id and name). */
+	async listDataTables(): Promise<Array<{ id: string; name: string }>> {
+		const out: Array<{ id: string; name: string }> = [];
+		let cursor: string | undefined;
+		for (let page = 0; page < 50; page++) {
+			const qs: Record<string, string | number> = { limit: 100 };
+			if (cursor) qs.cursor = cursor;
+			const res = obj(await this.request('GET', '/data-tables', undefined, qs));
+			for (const t of Array.isArray(res.data) ? res.data : []) out.push({ id: String(obj(t).id ?? ''), name: String(obj(t).name ?? '') });
+			cursor = typeof res.nextCursor === 'string' && res.nextCursor !== '' ? res.nextCursor : undefined;
+			if (!cursor) break;
+		}
+		return out;
+	}
+
+	async createDataTable(name: string, columns: Array<{ name: string; type: string }>): Promise<{ id: string; name: string }> {
+		const res = obj(await this.request('POST', '/data-tables', { name, columns }));
+		const id = String(res.id ?? '');
+		if (!id) throw new Error(`n8n did not return an ID for the data table ${name}`);
+		return { id, name: String(res.name ?? name) };
+	}
+
 	/** Sets the tags of a workflow by name, creating tags that do not exist yet. */
 	async setTags(id: string, names: string[]): Promise<void> {
 		const res = obj(await this.request('GET', '/tags', undefined, { limit: 250 }));

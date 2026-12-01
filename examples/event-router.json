@@ -1,0 +1,568 @@
+{
+  "name": "roleALPHA: Event Router",
+  "nodes": [
+    {
+      "id": "0629013e-3d5c-5520-8a9a-efe852f0842d",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        -520
+      ],
+      "parameters": {
+        "content": "## roleALPHA: Event Router\nOne webhook for every system: **POST** `/webhook/rolealpha-event` with the header of the credential on *Event*, and a body\n```\n{ \"event\": \"ticket:new\", \"keys\": [4711] }\n```\nor `{ \"source\": \"ticket\", \"state\": \"new\", \"keys\": [...] }`. The rows of **roleALPHA Routes** (`source`, `state`, `step`, `action`) say which step an event starts. `action` **run** starts every active agent filling a role responsible for the step, through the runner. `action` **decide** asks the people who decide on the step by mail: the decision itself happens in your system, and its next event comes back here.",
+        "width": 660,
+        "height": 300
+      }
+    },
+    {
+      "id": "44f60ac4-b86e-550a-8136-5f7c504e4318",
+      "name": "Event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "ac663667-a144-5aef-8646-87dde1f7cb28",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rolealpha-event",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {
+          "responseData": "{\"accepted\":true}"
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "0627ba23-f110-5008-835d-8de4f5ccb20d",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "759951c3-a3d5-54ac-8e32-3f51a7738f57",
+              "name": "organisation",
+              "value": "Your organisation",
+              "type": "string"
+            },
+            {
+              "id": "7b081f24-b2e0-58c4-8813-f49074ab7eac",
+              "name": "governingStep",
+              "value": "automation:workflow-changes",
+              "type": "string"
+            },
+            {
+              "id": "b3092797-278d-5804-8016-7faf540dc868",
+              "name": "mailFrom",
+              "value": "n8n@example.com",
+              "type": "string"
+            },
+            {
+              "id": "1c332b4d-505c-550b-8de3-90a20753732b",
+              "name": "language",
+              "value": "en",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "61d5fa4c-a7db-5a71-8d31-98577b73bba3",
+      "name": "Normalize Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// { event } or { source, state } plus keys. Anything else is ignored. The organisation comes from Settings, never from the request.\nconst b = $('Event').first().json.body || {};\nconst source = String(b.source || b.collection || b.object || '').trim();\nconst state = String(b.state || b.status || (b.payload && (b.payload.state || b.payload.status)) || '').trim();\nconst event = String(b.event && typeof b.event === 'string' && b.event.indexOf(':') > 0 ? b.event : [source, state].filter(Boolean).join(':')).trim();\nif (!event || event.indexOf(':') < 0) return [];\nconst raw = Array.isArray(b.keys) ? b.keys : (b.keys !== undefined && b.keys !== null && b.keys !== '' ? [b.keys] : (b.key !== undefined && b.key !== null ? [b.key] : []));\nconst keys = raw.map(String).map(function (k) { return k.trim(); }).filter(Boolean).slice(0, 100);\nreturn [{ json: { event: event, source: event.split(':')[0], state: event.split(':').slice(1).join(':'), keys: keys, name: String(b.name || b.eventName || ''), receivedAt: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "73ccbca6-fc22-5608-8067-5594cc8c5fce",
+      "name": "Routes",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Routes"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "c1f74c0b-c184-521d-8550-575561b580ba",
+      "name": "Matching Steps",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// The rows whose event is this event; one item per step and action.\nconst ev = $('Normalize Event').first().json;\nconst seen = {};\nconst out = [];\n$input.all().forEach(function (it) {\n  const r = it.json || {};\n  const source = String(r.source || r.collection || '').trim();\n  const state = String(r.state || r.status || '').trim();\n  const event = String(r.event || '').trim() || [source, state].filter(Boolean).join(':');\n  const step = String(r.step || r.step_custom_id || r.stepCustomId || '').trim();\n  const action = /^(decide|card|approval|decision)$/i.test(String(r.action || '').trim()) ? 'decide' : 'run';\n  if (event !== ev.event || !step || seen[action + '|' + step]) return;\n  seen[action + '|' + step] = true;\n  out.push({ json: { stepCustomId: step, action: action } });\n});\nreturn out;"
+      }
+    },
+    {
+      "id": "23e55d32-ca76-5a54-880a-7c36997a5f17",
+      "name": "Run?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.action === 'run' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c969c1a0-d8a3-5494-863b-2aedfbecc693",
+      "name": "Get Step",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        -120
+      ],
+      "parameters": {
+        "resource": "responsibility",
+        "operation": "getStep",
+        "endpointUrl": "https://rolealpha.app/api/mcp",
+        "organisation": "={{ $('Settings').first().json.organisation }}",
+        "step": "={{ $json.stepCustomId }}",
+        "responsibilityOptions": {
+          "resolveHolders": true
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "78855104-715f-5cb0-8049-fc71fd671176",
+      "name": "Agent Runs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -120
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Agents filling a role responsible for the step. Only active agents run; people are asked by their system.\n// The runner checks everything again (fail closed).\nconst ev = $('Normalize Event').first().json;\nconst seen = {};\nconst out = [];\n$input.all().forEach(function (it) {\n  const s = it.json.step || {};\n  if (/^(archived|retired|inactive|archiviert)$/i.test(String(s.status || ''))) return;\n  (s.responsibleRoles || []).forEach(function (r) {\n    ((r.holders && r.holders.agents) || []).forEach(function (a) {\n      if (String(a.status || '').toLowerCase() !== 'active') return;\n      const key = String(a.uuid).toLowerCase() + '|' + String(s.uuid).toLowerCase();\n      if (seen[key]) return;\n      seen[key] = true;\n      out.push({ json: { agentUuid: String(a.uuid).toLowerCase(), stepUuid: String(s.uuid).toLowerCase(), stepCustomId: s.customId || '',\n        event: { event: ev.event, source: ev.source, state: ev.state, keys: ev.keys, name: ev.name, receivedAt: ev.receivedAt } } });\n    });\n  });\n});\nreturn out;"
+      }
+    },
+    {
+      "id": "229ba9c1-3bfc-55cf-8c07-45092a14c4ec",
+      "name": "Run Agent",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        1760,
+        -120
+      ],
+      "parameters": {
+        "mode": "each",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA: Runner"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "agentUuid": "={{ $json.agentUuid }}",
+            "stepUuid": "={{ $json.stepUuid }}",
+            "stepCustomId": "={{ $json.stepCustomId }}",
+            "triggerType": "event",
+            "event": "={{ $json.event }}",
+            "organisation": "={{ $('Settings').first().json.organisation }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "agentUuid",
+              "displayName": "agentUuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "stepUuid",
+              "displayName": "stepUuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "stepCustomId",
+              "displayName": "stepCustomId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "triggerType",
+              "displayName": "triggerType",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "organisation",
+              "displayName": "organisation",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      }
+    },
+    {
+      "id": "68f7bf6a-65ff-59b5-8278-0d4c9efe9cea",
+      "name": "Who Decides",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        140
+      ],
+      "parameters": {
+        "resource": "responsibility",
+        "operation": "getDecider",
+        "endpointUrl": "https://rolealpha.app/api/mcp",
+        "organisation": "={{ $('Settings').first().json.organisation }}",
+        "step": "={{ $json.stepCustomId }}",
+        "responsibilityOptions": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "b129d082-5b3d-5f54-8ddb-b5c3a7075c5d",
+      "name": "Deciding Roles",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        140
+      ],
+      "parameters": {
+        "fieldToSplitOut": "roles",
+        "options": {}
+      }
+    },
+    {
+      "id": "3591ce4c-da59-5692-823a-a3e2566c3916",
+      "name": "Persons",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        140
+      ],
+      "parameters": {
+        "fieldToSplitOut": "holders.persons",
+        "options": {}
+      }
+    },
+    {
+      "id": "a61d2cce-cc75-501b-8a5e-861d6cc3a1d2",
+      "name": "Has an Address?",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.3,
+      "position": [
+        1980,
+        140
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bc88b75c-5874-5ade-8a35-91a1995f8d71",
+              "leftValue": "={{ !!$json.email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d5256245-fee4-51be-8f73-bf4abda25c72",
+      "name": "Ask to Decide",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2200,
+        140
+      ],
+      "parameters": {
+        "operation": "send",
+        "fromEmail": "={{ $('Settings').first().json.mailFrom }}",
+        "toEmail": "={{ $json.email }}",
+        "subject": "={{ ($('Settings').first().json.language === 'de' ? 'Entscheidung: ' : 'Decision: ') + $('Who Decides').item.json.stepUuid + ' (' + $('Normalize Event').first().json.event + ')' }}",
+        "emailFormat": "text",
+        "text": "={{ $('Settings').first().json.language === 'de' ? 'In ' + $('Normalize Event').first().json.source + ' wartet etwas auf Ihre Entscheidung: ' + $('Normalize Event').first().json.event + (($('Normalize Event').first().json.keys || []).length ? ' (Datensätze ' + $('Normalize Event').first().json.keys.join(', ') + ')' : '') + '.\\n\\nSie bekommen das, weil Sie ' + $('Deciding Roles').item.json.name + ' ausfüllen. Entscheiden Sie dort, wo der Vorgang liegt.' : 'Something in ' + $('Normalize Event').first().json.source + ' waits for your decision: ' + $('Normalize Event').first().json.event + (($('Normalize Event').first().json.keys || []).length ? ' (records ' + $('Normalize Event').first().json.keys.join(', ') + ')' : '') + '.\\n\\nYou get this because you fill ' + $('Deciding Roles').item.json.name + '. Decide where the case lives.' }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "id": "",
+          "name": ""
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Event": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Normalize Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Event": {
+      "main": [
+        [
+          {
+            "node": "Routes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Routes": {
+      "main": [
+        [
+          {
+            "node": "Matching Steps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Matching Steps": {
+      "main": [
+        [
+          {
+            "node": "Run?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run?": {
+      "main": [
+        [
+          {
+            "node": "Get Step",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Who Decides",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Step": {
+      "main": [
+        [
+          {
+            "node": "Agent Runs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent Runs": {
+      "main": [
+        [
+          {
+            "node": "Run Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Who Decides": {
+      "main": [
+        [
+          {
+            "node": "Deciding Roles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deciding Roles": {
+      "main": [
+        [
+          {
+            "node": "Persons",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persons": {
+      "main": [
+        [
+          {
+            "node": "Has an Address?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has an Address?": {
+      "main": [
+        [
+          {
+            "node": "Ask to Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

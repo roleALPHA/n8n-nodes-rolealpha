@@ -1,6 +1,6 @@
 import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodeType, INodeTypeDescription } from 'n8n-workflow';
 import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
-import { applyKit, planKit, type KitConfig, type KitPart } from '../../lib/kit';
+import { findAgentTools, KIT_PARTS, setUpKit, type KitConfig, type KitPart } from '../../lib/kit';
 import { N8nApi } from '../../lib/workflows';
 import { PACKAGE_VERSION } from '../../lib/version';
 
@@ -15,9 +15,10 @@ function hostOf(url: string): string {
 }
 
 /**
- * Sets up the standard workflows of the package in this n8n instance: Check the chains, Approve
- * workflow drafts, Workflows follow the organisation. Run it once after installing, and again
- * after every update of the package.
+ * Sets up the standard workflows of the package in this n8n instance, and the data tables they
+ * need: the runner, scheduler and event router with the agent tools, housekeeping, Check the
+ * chains, Approve workflow drafts and Workflows follow the organisation. Run it once after
+ * installing, and again after every update of the package.
  */
 export class RoleAlphaSetup implements INodeType {
 	description: INodeTypeDescription = {
@@ -38,6 +39,8 @@ export class RoleAlphaSetup implements INodeType {
 			{ name: 'smtp', required: true },
 			{ name: 'anthropicApi', required: true, displayOptions: { show: { modelProvider: ['anthropic'] } } },
 			{ name: 'openAiApi', required: true, displayOptions: { show: { modelProvider: ['openai'] } } },
+			// The header the systems send to the event router; without it the router is set up but not activated.
+			{ name: 'httpHeaderAuth', required: false },
 		],
 		properties: [
 			{
@@ -176,12 +179,27 @@ export class RoleAlphaSetup implements INodeType {
 						name: 'parts',
 						type: 'multiOptions',
 						options: [
-							{ name: 'Check the Chains', value: 'chains', description: 'Daily and after every change: does n8n run every step of every value stream?' },
+							{ name: 'Agent Runner', value: 'runner', description: 'Runs one agent on one step, as that agent' },
+							{ name: 'Agent Tool: Draft', value: 'draft', description: 'Lets agents propose changes in roleALPHA as drafts' },
+							{ name: 'Agent Tool: Read', value: 'read', description: 'Lets agents read roleALPHA as themselves' },
+							{ name: 'Agent Tool: Remember', value: 'remember', description: 'Lets agents remember facts for their roles' },
 							{ name: 'Approve Workflow Drafts', value: 'approve', description: 'The links in the approval and undo mails' },
+							{ name: 'Check the Chains', value: 'chains', description: 'Daily and after every change: does n8n run every step of every value stream?' },
+							{ name: 'Event Router', value: 'router', description: 'One webhook for all systems: an event starts the agents of its step' },
+							{ name: 'Housekeeping', value: 'housekeeping', description: 'Nightly clean-up of remembered facts' },
+							{ name: 'Scheduler', value: 'scheduler', description: 'Starts steps by their frequency, wakes and escalates waits' },
 							{ name: 'Workflows Follow the Organisation', value: 'follow', description: 'The Workflow Builder: changes in roleALPHA become workflow drafts' },
 						],
-						default: ['chains', 'approve', 'follow'],
+						default: [...KIT_PARTS],
 						description: 'Which workflows to set up; the others are not touched. Leave out the builder where another loop already follows the organisation.',
+					},
+					{
+						displayName: 'Agent Tools',
+						name: 'agentTools',
+						type: 'string',
+						default: '',
+						placeholder: 'CRM Access, Ticket Access',
+						description: 'Comma-separated names or IDs of your own workflows that agents may use as tools (each with an Execute Workflow Trigger that declares its inputs). They check rights themselves.',
 					},
 					{
 						displayName: 'Route Table',
@@ -189,7 +207,14 @@ export class RoleAlphaSetup implements INodeType {
 						type: 'string',
 						default: '',
 						placeholder: 'Data table ID',
-						description: 'ID of the data table with your routes (event → step custom ID) for Check the chains. Empty: no routes.',
+						description: 'ID of a data table with your routes (event → step custom ID) for Check the chains. Empty: the kit\'s table roleALPHA Routes, if it exists.',
+					},
+					{
+						displayName: 'Time Zone',
+						name: 'timeZone',
+						type: 'string',
+						default: 'Europe/Berlin',
+						description: 'Time zone of the scheduler (steps start not before 07:00 there)',
 					},
 					{
 						displayName: 'Runner Workflow',
@@ -214,7 +239,7 @@ export class RoleAlphaSetup implements INodeType {
 		// The credentials picked on this node go into every kit workflow, by type.
 		const picked = (this.getNode().credentials ?? {}) as Record<string, { id: string | null; name: string }>;
 		const credentials: KitConfig['credentials'] = {};
-		for (const type of ['mcpOAuth2Api', 'n8nApi', 'approvalSealApi', 'smtp', MODEL_CREDENTIAL[provider]]) {
+		for (const type of ['mcpOAuth2Api', 'n8nApi', 'approvalSealApi', 'smtp', 'httpHeaderAuth', MODEL_CREDENTIAL[provider]]) {
 			const c = picked[type];
 			if (c?.id) credentials[type] = { id: c.id, name: c.name };
 		}
@@ -229,6 +254,7 @@ export class RoleAlphaSetup implements INodeType {
 			governingStep: String(options.governingStep ?? 'automation:workflow-changes').trim(),
 			codeGoverningStep: String(options.codeGoverningStep ?? 'automation:workflow-code-changes').trim(),
 			language: this.getNodeParameter('language', 0, 'en') === 'de' ? 'de' : 'en',
+			timeZone: String(options.timeZone ?? 'Europe/Berlin').trim() || 'Europe/Berlin',
 			credentials,
 			model: { provider, name: String(this.getNodeParameter('model', 0) ?? '').trim() },
 			runnerWorkflow: String(options.runnerWorkflow ?? '').trim(),
@@ -246,9 +272,17 @@ export class RoleAlphaSetup implements INodeType {
 			this.helpers.httpRequestWithAuthentication.call(this, 'n8nApi', { method, url: `${base}${path}`, ...(body !== undefined ? { body } : {}), ...(qs ? { qs } : {}), json: true }),
 		);
 
+		// The organisation's own tools for the runner; a name that does not exist stops Setup before anything changes.
+		const toolRefs = String(options.agentTools ?? '').split(',').map((t) => t.trim()).filter(Boolean);
+		if (toolRefs.length > 0) {
+			const found = findAgentTools(await api.listWorkflows(), toolRefs);
+			if (found.notFound.length > 0) throw new NodeOperationError(this.getNode(), `Agent Tools: no workflow named or with the ID ${found.notFound.join(', ')}`);
+			cfg.agentTools = found.tools;
+		}
+
 		const parts = Array.isArray(options.parts) ? (options.parts as KitPart[]) : undefined;
-		const plan = { overwriteChanged: options.overwriteChanged === true, adoptExisting: options.adoptExisting === true, parts };
-		const steps = operation === 'preview' ? planKit(await api.listWorkflows(), cfg, plan) : await applyKit(api, cfg, { ...plan, activate: options.activate !== false });
+		const plan = { overwriteChanged: options.overwriteChanged === true, adoptExisting: options.adoptExisting === true, parts, activate: options.activate !== false };
+		const steps = await setUpKit(api, cfg, { ...plan, preview: operation === 'preview' });
 		return [steps.map((s) => ({ json: { ...s, version: PACKAGE_VERSION } as unknown as IDataObject }))];
 	}
 }

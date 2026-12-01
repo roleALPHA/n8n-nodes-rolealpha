@@ -1,0 +1,1328 @@
+{
+  "name": "roleALPHA: Scheduler",
+  "nodes": [
+    {
+      "id": "5f643d3b-93c7-5185-839a-098459bb57ad",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        -520
+      ],
+      "parameters": {
+        "content": "## roleALPHA: Scheduler\nEvery 15 minutes: which active agent has a step that is due by its frequency (from roleALPHA, not before *notBeforeHour*, per step from roleALPHA Settings), and starts the runner for it. A failed scheduled run is retried after 30 minutes, at most three times.\n\nIt also wakes waits nobody answered, removes dead leases, and escalates waits that reached the limit of wake-ups by mail to the people filling the role that leads the agent's circle.",
+        "width": 660,
+        "height": 380
+      }
+    },
+    {
+      "id": "38589212-bfec-4609-8938-f6df7e8639ab",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d8092e6d-60ff-4276-a2b4-e94c92791bec",
+      "name": "Load Last Runs",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Last Runs"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "22b230be-25fa-4c81-9942-db5c552b6094",
+      "name": "Record Run",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1568,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Last Runs"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "agent_uuid",
+              "condition": "eq",
+              "keyValue": "={{ $json.agentUuid }}"
+            },
+            {
+              "keyName": "step_uuid",
+              "condition": "eq",
+              "keyValue": "={{ $json.stepUuid }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "agent_uuid": "={{ $json.agentUuid }}",
+            "step_uuid": "={{ $json.stepUuid }}",
+            "last_run_at": "={{ $json.runAt }}",
+            "execution_id": "={{ $execution.id }}",
+            "previous_run_at": "={{ $json.previousRunAt }}",
+            "failures": "={{ $json.failures }}",
+            "failed_at": "={{ $json.failedAt }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "agent_uuid",
+              "displayName": "agent_uuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "step_uuid",
+              "displayName": "step_uuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_run_at",
+              "displayName": "last_run_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "execution_id",
+              "displayName": "execution_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "previous_run_at",
+              "displayName": "previous_run_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "failures",
+              "displayName": "failures",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "failed_at",
+              "displayName": "failed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        }
+      },
+      "disabled": false
+    },
+    {
+      "id": "9af312fc-58ea-4ea6-b246-7476f27c6d96",
+      "name": "Run Agent",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        1792,
+        0
+      ],
+      "parameters": {
+        "mode": "each",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA: Runner"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "agentUuid": "={{ $('Due Runs').item.json.agentUuid }}",
+            "stepUuid": "={{ $('Due Runs').item.json.stepUuid }}",
+            "stepCustomId": "={{ $('Due Runs').item.json.stepCustomId }}",
+            "triggerType": "schedule",
+            "event": "={{ { period: $('Due Runs').item.json.period, reason: $('Due Runs').item.json.reason, frequency: $('Due Runs').item.json.frequency } }}",
+            "organisation": "={{ $('Settings').first().json.organisation }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "agentUuid",
+              "displayName": "agentUuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "stepUuid",
+              "displayName": "stepUuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "stepCustomId",
+              "displayName": "stepCustomId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "triggerType",
+              "displayName": "triggerType",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "any",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "organisation",
+              "displayName": "organisation",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "disabled": false
+    },
+    {
+      "id": "161532dc-4e65-451e-8b11-80f94d83bb0d",
+      "name": "Due Runs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One run per agent and step: a step owned by two roles of the same agent runs once.\n// Archived steps are skipped; the runner checks agent and step again (fail closed).\n// A scheduled run is recorded before it starts. If it fails, the runner sets the row back to the run before\n// (previous_run_at) and counts the failure, so the step becomes due again. It is retried no sooner than\n// RETRY_MINUTES after the failure; the runner gives up after three failures in a row. Failures older than a day are forgotten.\nconst RETRY_MINUTES = 30;\nconst runs = $('Load Last Runs').all().map(function (i) { return i.json; }).filter(function (r) { return r && r.agent_uuid; });\nconst seen = {};\nconst out = [];\nconst nowMs = Date.now();\nconst now = new Date(nowMs).toISOString();\n$input.all().forEach(function (it, i) {\n  const a = $('List Agents').itemMatching(i).json;\n  const d = it.json;\n  const s = d.step || {};\n  if (/^(archived|retired|inactive|archiviert)$/i.test(String(s.status || ''))) return;\n  const stepUuid = String(s.uuid).toLowerCase();\n  const key = a.agentUuid + '|' + stepUuid;\n  if (seen[key]) return;\n  seen[key] = true;\n  const row = runs.filter(function (r) { return String(r.agent_uuid).toLowerCase() === String(a.agentUuid).toLowerCase() && String(r.step_uuid || '').toLowerCase() === stepUuid; })[0] || {};\n  let failures = Number(row.failures) || 0;\n  let failedAt = String(row.failed_at || '');\n  const failedMs = failedAt ? Date.parse(failedAt) : NaN;\n  if (failures > 0 && !isNaN(failedMs) && nowMs - failedMs < RETRY_MINUTES * 60000) return;\n  if (failures > 0 && (isNaN(failedMs) || nowMs - failedMs > 24 * 3600000)) { failures = 0; failedAt = ''; }\n  out.push({ json: { agentUuid: a.agentUuid, agentName: a.agentName, roleName: (d.role || {}).name || '', stepUuid: stepUuid, stepName: s.name || '',\n    stepCustomId: s.customId || '', frequency: s.frequency || null, period: d.schedule.period, reason: failures ? 'Retry after failure ' + failures : d.schedule.reason, runAt: now,\n    previousRunAt: String(row.last_run_at || ''), failures: failures, failedAt: failedAt } });\n});\nreturn out;\n"
+      }
+    },
+    {
+      "id": "739c784f-0c2b-444c-90b7-1b804fbd8f44",
+      "name": "Get Runner Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        320
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Settings"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "c4ce0d39-895a-4fa8-ae83-57d0734144b0",
+      "name": "Load Waits",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        672,
+        320
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Waits"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "5226743d-faea-4a12-9667-998c51e36fe7",
+      "name": "Stale Removals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        160
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Dead leases, expired done and escalated rows, and older duplicates of waits that are woken or escalated.\nreturn ($input.first().json.remove || []).filter(function (id) { return id !== null && id !== undefined && String(id).trim() !== ''; }).map(function (id) { return { json: { id: id } }; });"
+      }
+    },
+    {
+      "id": "3c4722ac-e495-43ae-b15a-a8423d616786",
+      "name": "Delete Stale Rows",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1344,
+        160
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Waits"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $json.id }}"
+            }
+          ]
+        }
+      },
+      "disabled": false
+    },
+    {
+      "id": "3b8ec8fe-c95c-46a4-8537-3d44076876c4",
+      "name": "Stale Wake Ups",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        352
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Waits nobody answered in time and queued starts whose busy run is gone.\n// Each wake-up names the row it claims; only a claim that really removes the row wakes (see Stale Claimed).\nconst organisation = $('Settings').first().json.organisation;\nreturn ($input.first().json.wake || []).filter(function (w) { return w.claimId !== null && w.claimId !== undefined && String(w.claimId).trim() !== ''; }).map(function (w) {\n  return { json: { claimId: w.claimId, agentUuid: w.agentUuid, stepUuid: w.stepUuid, stepCustomId: w.stepCustomId, triggerType: 'wake', event: w.event, organisation: organisation } };\n});"
+      }
+    },
+    {
+      "id": "cf9093d8-7160-44d7-a517-1054d1908cce",
+      "name": "Claim Stale Wait",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1344,
+        352
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Waits"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $json.claimId }}"
+            }
+          ]
+        }
+      },
+      "disabled": false
+    },
+    {
+      "id": "d44a2605-46a5-4d40-8f55-4ab103ec5206",
+      "name": "Stale Claimed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        352
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Wake only the agents whose row this run removed; a runner that answered the wait at the same time got it first.\nconst got = {};\n$input.all().forEach(function (i) { if (i.json && i.json.id !== undefined && i.json.id !== null) got[String(i.json.id)] = true; });\nconst seen = {};\nreturn $('Stale Wake Ups').all().map(function (i) { return i.json; }).filter(function (w) {\n  const k = String(w.claimId);\n  if (!got[k] || seen[k]) return false;\n  seen[k] = true;\n  return true;\n}).map(function (w) {\n  return { json: { agentUuid: w.agentUuid, stepUuid: w.stepUuid, stepCustomId: w.stepCustomId, triggerType: w.triggerType, event: w.event, organisation: w.organisation } };\n});"
+      }
+    },
+    {
+      "id": "177aae86-ad50-49c4-98a5-39dfaace7b0e",
+      "name": "Wake Stale",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        1792,
+        352
+      ],
+      "parameters": {
+        "mode": "each",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA: Runner"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "agentUuid": "={{ $json.agentUuid }}",
+            "stepUuid": "={{ $json.stepUuid }}",
+            "stepCustomId": "={{ $json.stepCustomId }}",
+            "triggerType": "={{ $json.triggerType }}",
+            "event": "={{ $json.event }}",
+            "organisation": "={{ $json.organisation }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "agentUuid",
+              "displayName": "agentUuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "stepUuid",
+              "displayName": "stepUuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "stepCustomId",
+              "displayName": "stepCustomId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "triggerType",
+              "displayName": "triggerType",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "any",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "organisation",
+              "displayName": "organisation",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "disabled": false
+    },
+    {
+      "id": "a46f4cfb-b750-46c1-a1ec-5ed04b5742e6",
+      "name": "Escalations",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        544
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Waits that reached the maximum number of wake-ups: they go to the role that leads the agent's circle.\nconst res = $input.first().json;\nconst ids = {};\n(res.escalate || []).forEach(function (id) { ids[String(id)] = true; });\nconst seen = {};\nreturn (res.stuck || []).filter(function (r) {\n  const k = String(r.id);\n  if (r.id === undefined || r.id === null || !ids[k] || seen[k]) return false;\n  seen[k] = true;\n  return true;\n}).map(function (r) {\n  return { json: { id: r.id, state: String(r.state || ''), agentUuid: String(r.agent_uuid || '').toLowerCase(), agentName: String(r.agent_name || ''),\n    stepUuid: String(r.step_uuid || '').toLowerCase(), stepCustomId: String(r.step_custom_id || ''), roles: String(r.roles || ''),\n    recordKeys: String(r.record_keys || ''), reason: String(r.reason || '').slice(0, 1000), attempts: Number(r.attempts) || 0, since: String(r.at || r.createdAt || '') } };\n});"
+      }
+    },
+    {
+      "id": "0e51d3b1-6ad1-4fe7-8bc8-9067a7945320",
+      "name": "Mark Escalated",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1344,
+        544
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Waits"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $json.id }}"
+            },
+            {
+              "keyName": "state",
+              "condition": "eq",
+              "keyValue": "={{ $json.state }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "state": "escalated",
+            "at": "={{ $now.toUTC().toISO() }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "state",
+              "displayName": "state",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "at",
+              "displayName": "at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        }
+      },
+      "disabled": false
+    },
+    {
+      "id": "2a20a070-79d0-40ed-a7dd-e31d7263e17a",
+      "name": "Escalation Claimed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        544
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Report only the rows this run marked; a second scheduler run at the same time finds them already escalated.\nconst got = {};\n$input.all().forEach(function (i) { if (i.json && i.json.id !== undefined && i.json.id !== null) got[String(i.json.id)] = true; });\nreturn $('Escalations').all().map(function (i) { return i.json; }).filter(function (e) { return got[String(e.id)]; }).map(function (e) { return { json: e }; });"
+      }
+    },
+    {
+      "id": "33af2bae-9607-4b28-a902-1e75f940195a",
+      "name": "Escalate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2016,
+        544
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.settings.escalate === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9e889637-0505-4a4e-aaa6-80d04260e34d",
+      "name": "Escalation Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2464,
+        528
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// One mail per person holding the role that leads the agent's circle. Names come from roleALPHA, nothing is fixed here.\nconst s = $('Settings').first().json;\nconst de = s.language === 'de';\nconst lead = $json.lead || null;\nconst e = $('Escalate?').item.json;\nconst clip = function (v, n) { v = String(v || '').replace(/[\\r\\n]+/g, ' ').trim(); return v.length > n ? v.slice(0, n) + ' …' : v; };\nconst persons = lead && lead.holders && Array.isArray(lead.holders.persons) ? lead.holders.persons.filter(function (p) { return p && p.email; }) : [];\nconst since = e.since ? DateTime.fromISO(e.since).setZone(s.timeZone || 'UTC') : null;\nconst lines = de\n  ? ['Agent ' + clip(e.agentName, 120) + ' kommt im Schritt ' + clip(e.stepCustomId || e.stepUuid, 120) + ' nicht weiter.', '',\n     'Rollen des Agenten im Kreis: ' + clip(($json.roles || []).map(function (r) { return r.name; }).join(', '), 300),\n     'Wartet auf: ' + (clip(e.reason, 600) || 'keine Angabe'),\n     'Geweckt: ' + e.attempts + '×' + (since && since.isValid ? ', seit ' + since.toFormat('dd.MM.yyyy HH:mm') : ''),\n     e.recordKeys ? 'Datensätze: ' + clip(e.recordKeys, 300) : '', '',\n     'Sie bekommen das, weil Sie ' + clip(lead ? lead.name : '', 120) + ' ausfüllen. Bitte klären oder den Schritt selbst übernehmen.']\n  : ['Agent ' + clip(e.agentName, 120) + ' is stuck on step ' + clip(e.stepCustomId || e.stepUuid, 120) + '.', '',\n     'Roles of the agent in the circle: ' + clip(($json.roles || []).map(function (r) { return r.name; }).join(', '), 300),\n     'Waiting for: ' + (clip(e.reason, 600) || 'not given'),\n     'Woken: ' + e.attempts + ' times' + (since && since.isValid ? ', since ' + since.toFormat('yyyy-MM-dd HH:mm') : ''),\n     e.recordKeys ? 'Records: ' + clip(e.recordKeys, 300) : '', '',\n     'You get this because you fill ' + clip(lead ? lead.name : '', 120) + '. Please clear it up or take over the step.'];\nconst subject = (de ? 'Eskalation: ' : 'Escalation: ') + clip(e.agentName, 80) + ' / ' + clip(e.stepCustomId || e.stepUuid, 80);\nreturn persons.map(function (p) { return { json: { to: p.email, subject: subject, text: lines.filter(function (l, i, a) { return l !== '' || a[i - 1] !== ''; }).join('\\n') } }; });"
+      }
+    },
+    {
+      "id": "bb847053-43dc-4eff-9175-dd517b6ba53a",
+      "name": "List Agents",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        672,
+        0
+      ],
+      "parameters": {
+        "resource": "agent",
+        "operation": "listAgents",
+        "source": "mcp",
+        "endpointUrl": "https://rolealpha.app/api/mcp",
+        "organisation": "={{ $('Settings').first().json.organisation }}",
+        "agentOptions": {
+          "requireActive": true,
+          "includeContext": false
+        }
+      },
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "74949877-9b43-4a5d-b2f1-fe9bc7008d90",
+      "name": "Get Duties",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        896,
+        0
+      ],
+      "parameters": {
+        "resource": "responsibility",
+        "operation": "getDuties",
+        "endpointUrl": "https://rolealpha.app/api/mcp",
+        "organisation": "={{ $('Settings').first().json.organisation }}",
+        "agentUuid": "={{ $json.agentUuid }}",
+        "roleUuids": "",
+        "responsibilityOptions": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "b8decb38-072b-4bd8-bf12-2ceacf920485",
+      "name": "Check Due",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        0
+      ],
+      "parameters": {
+        "resource": "schedule",
+        "operation": "isDue",
+        "frequency": "={{ $json.step.frequency }}",
+        "dueDate": "={{ $json.step.dueDate }}",
+        "lastRunAt": "={{ ($('Load Last Runs').all().map(r => r.json).find(r => String(r.agent_uuid || '').toLowerCase() === String($('List Agents').item.json.agentUuid).toLowerCase() && String(r.step_uuid || '').toLowerCase() === String($json.step.uuid).toLowerCase()) || {}).last_run_at || '' }}",
+        "scheduleOptions": {
+          "timeZone": "={{ $('Settings').first().json.timeZone }}",
+          "notBeforeHour": "={{ ((($('Step Hours').first().json.hours || {})[$json.step.customId]) ?? $('Settings').first().json.notBeforeHour) }}",
+          "onlyDue": true
+        }
+      }
+    },
+    {
+      "id": "11c08eb6-926a-4a7d-a6b0-bcf642045093",
+      "name": "Find Stale",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        896,
+        320
+      ],
+      "parameters": {
+        "resource": "wait",
+        "operation": "findStale",
+        "rows": "={{ $input.all().map(i => i.json).filter(r => r && r.state) }}",
+        "settingRows": "={{ $('Get Runner Settings').all().map(i => i.json).filter(r => r && r.key) }}"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "02d022a9-c9c5-43ec-a6e2-9b364a7bae1e",
+      "name": "Escalation Settings",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        1792,
+        544
+      ],
+      "parameters": {
+        "resource": "settings",
+        "operation": "resolve",
+        "settingRows": "={{ $('Get Runner Settings').all().map(i => i.json).filter(r => r && r.key) }}",
+        "settingsAgent": "={{ $json.agentUuid }}",
+        "settingsStep": "={{ $json.stepUuid }}",
+        "settingsStepCustomId": "={{ $json.stepCustomId }}"
+      }
+    },
+    {
+      "id": "2083e19b-b373-4a93-966e-d35c9fa20111",
+      "name": "Get Circle Lead",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        2240,
+        528
+      ],
+      "parameters": {
+        "resource": "responsibility",
+        "operation": "getCircleLead",
+        "endpointUrl": "https://rolealpha.app/api/mcp",
+        "organisation": "={{ $('Settings').first().json.organisation }}",
+        "agentUuid": "={{ $json.roles ? '' : $json.agentUuid }}",
+        "roleUuids": "={{ $json.roles }}",
+        "responsibilityOptions": {}
+      },
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "id": "3ca0c8a4-f28b-44d0-adb7-17b65223a5f9",
+      "name": "Load Step Hours",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        336,
+        -192
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Settings"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "scope",
+              "condition": "eq",
+              "keyValue": "step"
+            },
+            {
+              "keyName": "key",
+              "condition": "eq",
+              "keyValue": "notBeforeHour"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "b7f0eb28-63f9-474c-8f53-f71b012ecc4e",
+      "name": "Step Hours",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        -192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Per-step start hour (Runner Settings: scope step, target = step custom ID, key notBeforeHour), e.g. a weekly\n// report that should not start before 08:00. Steps without a row use the global hour from Settings.\nconst hours = {};\n$input.all().forEach(function (i) {\n  const r = i.json || {};\n  const h = parseInt(r.value, 10);\n  if (r.target && h >= 0 && h <= 23) hours[String(r.target).trim()] = h;\n});\nreturn [{ json: { hours: hours } }];"
+      }
+    },
+    {
+      "id": "1e9584ed-a376-4a3b-b464-c10e3e0efea1",
+      "name": "Retry Later?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        -400
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// List Agents returned no agents but an error or its input rows (roleALPHA did not answer after 4 tries).\n// Wait a minute and ask again, at most twice; after that the run fails, so the error workflow reports it.\n// The next scheduler run catches up on due steps anyway.\nconst first = $input.first() ? $input.first().json : {};\nconst err = String((first && first.error && (first.error.message || first.error)) || 'no agents received');\nif ($runIndex >= 2) throw new Error('roleALPHA not reachable (List Agents, 3 rounds of 4 tries): ' + err);\nreturn [{ json: { retry: $runIndex + 1, error: err } }];"
+      }
+    },
+    {
+      "id": "6f24bab2-e47a-450e-91ea-2048057d2d2d",
+      "name": "Wait Before Retry",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        896,
+        -400
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 60,
+        "unit": "seconds"
+      },
+      "notes": "roleALPHA was not reachable: wait a minute, then List Agents asks again.",
+      "webhookId": "7767c1e9-72f1-400b-a640-c31d63f35382"
+    },
+    {
+      "id": "051f10e2-38e0-48e0-b597-99c86a1d112d",
+      "name": "Agents Listed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        784,
+        -200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ !!$json.agentUuid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "notes": "After an error List Agents passes its input rows on; those have no agentUuid and go to the retry."
+    },
+    {
+      "id": "7b758d1a-7e16-5b13-8a04-747f1ecd6276",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "5420b40d-a6d7-5794-8fb3-e3a92853f0ea",
+              "name": "organisation",
+              "value": "Your organisation",
+              "type": "string"
+            },
+            {
+              "id": "f20e95b5-f114-5d13-8846-f2db2f585708",
+              "name": "timeZone",
+              "value": "Europe/Berlin",
+              "type": "string"
+            },
+            {
+              "id": "d1e6dac2-9ef5-568a-84a8-abbb3dfa1d27",
+              "name": "notBeforeHour",
+              "value": 7,
+              "type": "number"
+            },
+            {
+              "id": "a165c0fa-8b9f-5355-8d0c-7880882d4ab0",
+              "name": "mailFrom",
+              "value": "n8n@example.com",
+              "type": "string"
+            },
+            {
+              "id": "9e409ed8-9e32-5f13-8112-d347e1627cc4",
+              "name": "language",
+              "value": "en",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8b8eedb4-9180-5658-8e09-4f57668f8ee4",
+      "name": "Send Escalation",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2684,
+        528
+      ],
+      "parameters": {
+        "operation": "send",
+        "fromEmail": "={{ $('Settings').first().json.mailFrom }}",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "id": "",
+          "name": ""
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Run": {
+      "main": [
+        [
+          {
+            "node": "Run Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Due Runs": {
+      "main": [
+        [
+          {
+            "node": "Record Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Runner Settings": {
+      "main": [
+        [
+          {
+            "node": "Load Waits",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stale Removals": {
+      "main": [
+        [
+          {
+            "node": "Delete Stale Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stale Wake Ups": {
+      "main": [
+        [
+          {
+            "node": "Claim Stale Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Stale Wait": {
+      "main": [
+        [
+          {
+            "node": "Stale Claimed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stale Claimed": {
+      "main": [
+        [
+          {
+            "node": "Wake Stale",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalations": {
+      "main": [
+        [
+          {
+            "node": "Mark Escalated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Escalated": {
+      "main": [
+        [
+          {
+            "node": "Escalation Claimed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalation Text": {
+      "main": [
+        [
+          {
+            "node": "Send Escalation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Last Runs": {
+      "main": [
+        [
+          {
+            "node": "List Agents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Duties": {
+      "main": [
+        [
+          {
+            "node": "Check Due",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Due": {
+      "main": [
+        [
+          {
+            "node": "Due Runs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Waits": {
+      "main": [
+        [
+          {
+            "node": "Find Stale",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Stale": {
+      "main": [
+        [
+          {
+            "node": "Stale Removals",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Stale Wake Ups",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Escalations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalation Claimed": {
+      "main": [
+        [
+          {
+            "node": "Escalation Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalation Settings": {
+      "main": [
+        [
+          {
+            "node": "Escalate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalate?": {
+      "main": [
+        [
+          {
+            "node": "Get Circle Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Circle Lead": {
+      "main": [
+        [
+          {
+            "node": "Escalation Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Step Hours": {
+      "main": [
+        [
+          {
+            "node": "Step Hours",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Step Hours": {
+      "main": [
+        [
+          {
+            "node": "Load Last Runs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry Later?": {
+      "main": [
+        [
+          {
+            "node": "Wait Before Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Before Retry": {
+      "main": [
+        [
+          {
+            "node": "List Agents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Agents": {
+      "main": [
+        [
+          {
+            "node": "Agents Listed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agents Listed?": {
+      "main": [
+        [
+          {
+            "node": "Get Duties",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Retry Later?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Get Runner Settings",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Load Step Hours",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,151 @@
+{
+  "name": "roleALPHA: Draft",
+  "nodes": [
+    {
+      "id": "ad223e1d-ca89-4846-adf6-d6208386b081",
+      "name": "Draft Request",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        96
+      ],
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "agentUuid",
+              "type": "string"
+            },
+            {
+              "name": "runId",
+              "type": "string"
+            },
+            {
+              "name": "organisation",
+              "type": "string"
+            },
+            {
+              "name": "allowed",
+              "type": "string"
+            },
+            {
+              "name": "tool",
+              "type": "string"
+            },
+            {
+              "name": "toolArgs",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "763dc607-ab9d-4886-acde-0094852b6c95",
+      "name": "May Draft?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        224,
+        96
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ String($json.allowed) }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "true"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "a4740022-eaeb-4298-96b6-e0be250b1930",
+      "name": "Refuse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        192
+      ],
+      "parameters": {
+        "jsCode": "// Drafts only for agents whose capabilities name drafts in roleALPHA.\nreturn [{ json: { ok: false, error: 'Drafting in roleALPHA is not enabled for this agent: its capabilities name no drafts in roleALPHA.' } }];\n"
+      }
+    },
+    {
+      "id": "018f2e80-ae77-4dc0-b0b8-e9e5a6148c2e",
+      "name": "Draft as Agent",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "resource": "tool",
+        "operation": "callTool",
+        "connectAs": "agent",
+        "runAgentUuid": "={{ $json.agentUuid }}",
+        "runId": "={{ $json.runId }}",
+        "endpointUrl": "https://rolealpha.app/api/mcp",
+        "organisation": "={{ $json.organisation }}",
+        "allowedTools": "create_entity_draft,update_entity_draft,create_relationship_draft,describe_entity_type,describe_relationship_types,search_my_drafts",
+        "toolName": "={{ $json.tool }}",
+        "toolArguments": "={{ $json.toolArgs || '{}' }}"
+      },
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Draft Request": {
+      "main": [
+        [
+          {
+            "node": "May Draft?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "May Draft?": {
+      "main": [
+        [
+          {
+            "node": "Draft as Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Refuse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
