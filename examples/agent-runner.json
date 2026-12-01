@@ -1,0 +1,2946 @@
+{
+  "name": "roleALPHA: Runner",
+  "nodes": [
+    {
+      "id": "6c85e3a8-4bd7-50e4-811a-deaaa0a2a206",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        -520
+      ],
+      "parameters": {
+        "content": "## roleALPHA: Runner\nRuns one agent on one step, started by the scheduler, the event router, a woken wait or a person (inputs `agentUuid`, `stepUuid` or `stepCustomId`, `triggerType`, `event`).\n\n**Start Run** swaps the account token for a run token of the agent: everything after that sees exactly what the agent may see, and a paused agent or one over budget does not run. **Get Context** and **Check Responsibility** fail closed. **Share** asks the model which tasks of the step belong to the agent's roles; **Check Share** keeps only real accountabilities. The agent works with the tools `rolealpha_read`, `rolealpha_draft` (only if its capabilities name drafts), `remember` and `wait_for`, plus the tools of your own workflows that Setup attached (**Agent Tools**). **Plan After Run** records the result, wakes agents waiting for it and releases the lease.\n\nTables: roleALPHA Waits, Settings, Share Cache, Memory, Routes, Last Runs. Limits come from roleALPHA Settings.",
+        "width": 660,
+        "height": 380
+      }
+    },
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "agentUuid"
+            },
+            {
+              "name": "stepUuid"
+            },
+            {
+              "name": "stepCustomId"
+            },
+            {
+              "name": "triggerType"
+            },
+            {
+              "name": "event",
+              "type": "any"
+            },
+            {
+              "name": "organisation"
+            }
+          ]
+        }
+      },
+      "id": "860503b8-3676-43ec-a7ea-ff85ccb773b0",
+      "name": "Run Request",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Who runs on which step is passed in by the scheduler, the event router, a woken wait or a person.\nconst UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;\nconst i = $('Run Request').first().json;\nconst agentUuid = String(i.agentUuid || '').trim().toLowerCase();\nconst stepUuid = String(i.stepUuid || '').trim().toLowerCase();\nconst stepCustomId = String(i.stepCustomId || '').trim();\nif (!UUID.test(agentUuid)) throw new Error('agentUuid is missing or not a UUID.');\nif (stepUuid && !UUID.test(stepUuid)) throw new Error('stepUuid is not a UUID.');\nif (!stepUuid && !stepCustomId) throw new Error('Pass stepUuid or stepCustomId.');\nlet event = i.event;\nif (typeof event === 'string' && event.trim()) { try { event = JSON.parse(event); } catch (e) { /* keep text */ } }\nconst ev = event && typeof event === 'object' ? event : {};\n// Records this run is about, and how often this agent was woken for them (waits within the step).\nconst keys = Array.isArray(ev.keys) ? ev.keys : (ev.keys !== undefined && ev.keys !== null && ev.keys !== '' ? String(ev.keys).split(',') : []);\nconst recordKeys = Array.from(new Set(keys.map(function (k) { return String(k).trim(); }).filter(Boolean))).sort().join(',');\nconst attempt = ev.wake && Number(ev.wake.attempt) > 0 ? Math.floor(Number(ev.wake.attempt)) : 0;\nreturn [{ json: { agentUuid: agentUuid, mode: 'step', step: stepUuid || stepCustomId, triggerType: String(i.triggerType || 'manual'),\n  event: event === undefined ? null : event, organisation: String(i.organisation || '').trim() || String($('Settings').first().json.organisation || ''),\n  startedAt: new Date().toISOString(), attempt: attempt, recordKeys: recordKeys } }];"
+      },
+      "id": "c504953b-cba0-4a8d-9cb6-e25d57c998f9",
+      "name": "Prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get Context already failed closed on agents that are not active or bound by no policy.\nconst prep = $('Prepare').first().json;\nconst b = $('Get Context').first().json.bundle;\nconst agent = b.agent || {};\nconst roles = (b.context || []).filter(function (c) { return c.kind === 'role'; });\nif (!roles.length) throw new Error('Agent ' + agent.name + ' fills no role.');\n// Drafts in roleALPHA only for agents whose capabilities name them. Tools of the organisation's own workflows\n// check their rights themselves, from the agent and its roles.\nconst capabilities = typeof agent.capabilities === 'string' ? agent.capabilities : JSON.stringify(agent.capabilities || '');\nconst tools = [];\nif (/roleALPHA[^;]*(entw[uü]rf|draft)|drafts?[^;]*roleALPHA/i.test(capabilities)) tools.push('rolealpha_draft');\nreturn [{ json: { agentUuid: prep.agentUuid, agentName: String(agent.name || 'agent'), mode: 'step', tools: tools,\n  roleUuids: roles.map(function (r) { return String(r.uuid).toLowerCase(); }), capabilities: capabilities } }];"
+      },
+      "id": "0fa9b9d1-62d3-4354-aa4b-45341b1c9c58",
+      "name": "Check Agent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.task }}",
+        "options": {
+          "systemMessage": "={{ $json.systemPrompt }}",
+          "maxIterations": "={{ $json.maxIterations || $('Resolve Settings').first().json.settings.maxIterations }}",
+          "enableStreaming": false,
+          "returnIntermediateSteps": true
+        }
+      },
+      "id": "8b417ab8-0567-4141-bd49-26252e197aa6",
+      "name": "Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        2896,
+        -80
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "claude-opus-5-5"
+        },
+        "options": {
+          "maxTokensToSample": 20000,
+          "promptCaching": "5m",
+          "thinkingMode": "adaptive",
+          "effort": "medium"
+        }
+      },
+      "id": "ed412052-a37f-47d6-9f29-f6f6413056a8",
+      "name": "Claude",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.6,
+      "position": [
+        2752,
+        560
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const agent = $('Check Agent').first().json;\nconst step = $('Get Step').first().json.step;\nconst share = $('Check Share').first().json;\nconst plan = $input.first().json;\nconst ran = $('Agent').isExecuted;\nreturn [{ json: { agentRunId: $execution.id, agentUuid: agent.agentUuid, agentName: agent.agentName,\n  stepUuid: step.uuid, stepName: step.name, stepCustomId: step.customId, triggerType: $('Prepare').first().json.triggerType,\n  attempt: $('Prepare').first().json.attempt, skipped: !ran, shareCached: $('Cached Share').first().json.cached === true,\n  duties: (share.duties || []).map(function (d) { return d.task; }),\n  waited: plan.waited, woke: (plan.wake || []).map(function (w) { return w.agentName; }), stuck: (plan.stuck || []).map(function (r) { return r.agent_name; }),\n  output: ran ? $('Agent').first().json.output : $('Not My Part').first().json.output } }];"
+      },
+      "id": "cfe03a49-90c9-4382-8abe-ae874361c3f0",
+      "name": "Run Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3824,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Technical rules of this runner. Roles, steps, the agent's part and waiting come from roleALPHA via the package.\nconst agent = $('Check Agent').first().json;\nconst step = $('Get Step').first().json.step;\nconst budget = Number(($('Resolve Settings').first().json.settings || {}).maxIterations) || 15;\nif (step.status && /^(archived|retired|inactive|archiviert)$/i.test(step.status)) throw new Error('Step ' + step.name + ' is ' + step.status + '.');\n// Hand-over: a successor step starts when an event of a system matches its route (table roleALPHA Routes).\nconst successorUuids = (step.successors || []).map(function (s) { return String(s.uuid).toLowerCase(); });\nconst routes = $('Get Routes').all().map(function (i) { return i.json || {}; }).map(function (r) {\n  const source = String(r.source || r.collection || '').trim();\n  const state = String(r.state || r.status || '').trim();\n  return { event: String(r.event || '').trim() || [source, state].filter(Boolean).join(':'), step: String(r.step || r.step_custom_id || '').trim(), action: String(r.action || 'run').trim().toLowerCase() };\n}).filter(function (r) { return r.event && r.step && r.action === 'run'; });\nconst handovers = [];\nfunction holders(r) {\n  const h = r.holders || {};\n  const names = (h.persons || []).map(function (p) { return p.name; }).concat((h.agents || []).map(function (a) { return a.name + ' (agent)'; }));\n  return r.name + ': ' + (names.join(', ') || 'nobody');\n}\n$('Get Successors').all().forEach(function (item) {\n  const s = item.json.step || {};\n  if (successorUuids.indexOf(String(s.uuid).toLowerCase()) < 0 || !s.customId) return;\n  const deciders = (s.decidingRoles || []).length ? s.decidingRoles : (s.accountableRoles || []);\n  const who = ' Responsible for \"' + s.name + '\" (role: holder): ' + ((s.responsibleRoles || []).map(holders).join('; ') || 'nobody') +\n    '. Decides on it: ' + (deciders.map(holders).join('; ') || 'nobody') + '. Name these in your report; they need no lookup.';\n  routes.filter(function (r) { return r.step === s.customId; }).forEach(function (r) {\n    handovers.push('This step hands over to \"' + s.name + '\". It starts when \"' + r.event + '\" happens in its system. If one of your tools can bring that about for the records that are ready, do so: that starts the roles responsible for \"' + s.name + '\", nothing else is needed. If none can, report that the hand-over is open.' + who);\n  });\n});\nif ((step.successors || []).length && !handovers.length) handovers.push('No event starts the next step automatically. Do not look for a tool to assign it; report which records are ready and who decides next.');\nconst RULES = handovers.concat([\n  'Use the tool \"rolealpha_read\" only to read. To find the person who fills a role, read the relationships of the role: a person EXECUTES the role. roleALPHA holds your own organisation (roles, steps, policies, people), not facts about the market or other companies; do not search it for those.',\n  agent.tools.indexOf('rolealpha_draft') >= 0\n    ? 'Tool \"rolealpha_draft\" proposes changes in roleALPHA (roles, steps, policies and their relationships) as drafts that a person approves. Use it only where your part of this step asks for it.'\n    : 'Tool \"rolealpha_draft\" is not enabled for you. Do not call it.',\n  'Any other tool comes from your organisation\\'s own workflows: use it only as its description says. A refusal is an answer; report it and do not try another way.',\n  'You have at most ' + budget + ' tool calls in this run. When a search has found nothing twice, it will not find it a third time: stop searching, use what you have, and keep the last calls for your results, the hand-over and the report.',\n  'Finish with a short report: what you did, which records you created or changed, what is still open and who decides next (role, then person).'\n]);\nreturn [{ json: { extraRules: RULES.join('\\n') } }];"
+      },
+      "id": "615f1a79-9329-4cd1-9675-0e233ba47068",
+      "name": "Run Rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2464,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "={{ $json.systemMessage }}"
+            }
+          ]
+        },
+        "batching": {}
+      },
+      "id": "475213ef-8053-4339-8d07-54000aba0faf",
+      "name": "Role Share",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        1760,
+        128
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": false,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "claude-opus-5-5"
+        },
+        "options": {
+          "maxTokensToSample": 16000,
+          "temperature": 0,
+          "thinkingMode": "adaptive",
+          "effort": "low"
+        }
+      },
+      "id": "3f56bd91-e797-4fb5-9299-292d2d557347",
+      "name": "Claude Share",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.6,
+      "position": [
+        1728,
+        336
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"duties\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"id\": { \"type\": \"string\", \"description\": \"Id of the accountability, e.g. A1.2\" },\n          \"task\": { \"type\": \"string\", \"description\": \"What the agent does now in this step under this accountability\" },\n          \"handover\": { \"type\": \"boolean\", \"description\": \"True when this duty closes the step for the next one (hand-over, status for the next step)\" },\n          \"needs\": {\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"object\",\n              \"properties\": {\n                \"role\": { \"type\": \"string\", \"description\": \"Id of another role of this step, e.g. R1\" },\n                \"what\": { \"type\": \"string\", \"description\": \"The result of that role this task needs first\" }\n              },\n              \"required\": [\"role\", \"what\"]\n            }\n          }\n        },\n        \"required\": [\"id\", \"task\", \"handover\", \"needs\"]\n      }\n    },\n    \"notMine\": { \"type\": \"array\", \"items\": { \"type\": \"string\" } },\n    \"reason\": { \"type\": \"string\" }\n  },\n  \"required\": [\"duties\"]\n}"
+      },
+      "id": "ed21edf2-1569-475b-b9be-27203716e735",
+      "name": "Share Format",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        1888,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.hasShare }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6aa2bd4c-1e54-42a9-86cb-359647b2ef65",
+      "name": "Has Share?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2176,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const agent = $('Check Agent').first().json;\nconst step = $('Get Step').first().json.step;\nconst share = $input.first().json;\nconst roles = $('Role Share Input').first().json.roles.map(function (r) { return r.name; }).join(', ');\nreturn [{ json: { agentRunId: $execution.id, agentUuid: agent.agentUuid, agentName: agent.agentName, stepUuid: step.uuid, stepName: step.name, stepCustomId: step.customId,\n  triggerType: $('Prepare').first().json.triggerType, skipped: true, duties: [],\n  output: 'Not my part: no accountability of ' + roles + ' covers a task of step ' + step.name + ' in this run. ' + share.reason } }];"
+      },
+      "id": "2db6da81-bf4b-49cc-9ad0-7c056eebfd7b",
+      "name": "Not My Part",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2464,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Record that a task of your part waits for the result of another role of this step. Call it once, only after you did every task that does not need the missing result. reason: which result of which role is missing and what you already did. progress: true if you finished at least one task of your part in this run, otherwise false. Then end the run with your report; you are started again when the other role has finished.",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Waits"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "state": "waiting",
+            "step_uuid": "={{ $('Get Step').first().json.step.uuid }}",
+            "step_custom_id": "={{ $('Get Step').first().json.step.customId || '' }}",
+            "agent_uuid": "={{ $('Check Agent').first().json.agentUuid }}",
+            "agent_name": "={{ $('Check Agent').first().json.agentName }}",
+            "roles": "={{ $('Check Share').first().json.roles.map(r => r.uuid).join(',') }}",
+            "waits_for": "={{ $('Check Share').first().json.waitRoleUuids.join(',') }}",
+            "reason": "={{ $fromAI('reason', 'Which result of which role is missing, and what you already did in this run', 'string') }}",
+            "record_keys": "={{ $('Prepare').first().json.recordKeys }}",
+            "event": "={{ JSON.stringify($('Prepare').first().json.event) }}",
+            "run_id": "={{ $execution.id }}",
+            "attempts": "={{ $('Prepare').first().json.attempt }}",
+            "progress": "={{ $fromAI('progress', 'true if you finished at least one task of your part in this run, otherwise false', 'string') }}",
+            "at": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "state",
+              "displayName": "state",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "step_uuid",
+              "displayName": "step_uuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "step_custom_id",
+              "displayName": "step_custom_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "agent_uuid",
+              "displayName": "agent_uuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "agent_name",
+              "displayName": "agent_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "roles",
+              "displayName": "roles",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "waits_for",
+              "displayName": "waits_for",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reason",
+              "displayName": "reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "record_keys",
+              "displayName": "record_keys",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "run_id",
+              "displayName": "run_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "attempts",
+              "displayName": "attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "progress",
+              "displayName": "progress",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "at",
+              "displayName": "at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "468bbf7a-a990-42e1-9213-cbbec6b06a53",
+      "name": "wait_for",
+      "type": "n8n-nodes-base.dataTableTool",
+      "typeVersion": 1.1,
+      "position": [
+        3632,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Waits"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "step_uuid",
+              "keyValue": "={{ $('Get Step').first().json.step.uuid }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "5b1a9eeb-4cf6-445b-9cd9-e327d0b7dfc3",
+      "name": "Get Waits",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3376,
+        96
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Answered waits, replaced or expired done rows and this run's lease.\nreturn ($input.first().json.remove || []).filter(function (id) { return id !== null && id !== undefined && String(id).trim() !== ''; }).map(function (id) { return { json: { id: id } }; });"
+      },
+      "id": "74b75c6b-e461-4373-9a95-c2bc60e0d4af",
+      "name": "Removals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3824,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Waits"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyValue": "={{ $json.id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "81e13d5e-7d06-4f4a-8b16-321d004d342c",
+      "name": "Delete Wait Rows",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        4048,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// This run produced a result: other agents of the step can see it from now on.\nconst row = $input.first().json.doneRow;\nif (!row) return [];\nreturn [{ json: Object.assign({}, row, { progress: String(row.progress), attempts: Number(row.attempts) || 0 }) }];"
+      },
+      "id": "192cc2ef-6312-46ad-ab79-dcc5a30c9e9d",
+      "name": "Done Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3824,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Waits"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "state": "={{ $json.state }}",
+            "step_uuid": "={{ $json.step_uuid }}",
+            "step_custom_id": "={{ $json.step_custom_id }}",
+            "agent_uuid": "={{ $json.agent_uuid }}",
+            "agent_name": "={{ $json.agent_name }}",
+            "roles": "={{ $json.roles }}",
+            "waits_for": "={{ $json.waits_for }}",
+            "reason": "={{ $json.reason }}",
+            "record_keys": "={{ $json.record_keys }}",
+            "event": "={{ $json.event }}",
+            "run_id": "={{ $json.run_id }}",
+            "attempts": "={{ $json.attempts }}",
+            "progress": "={{ $json.progress }}",
+            "at": "={{ $json.at }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "state",
+              "displayName": "state",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "step_uuid",
+              "displayName": "step_uuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "step_custom_id",
+              "displayName": "step_custom_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "agent_uuid",
+              "displayName": "agent_uuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "agent_name",
+              "displayName": "agent_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "roles",
+              "displayName": "roles",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "waits_for",
+              "displayName": "waits_for",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reason",
+              "displayName": "reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "record_keys",
+              "displayName": "record_keys",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "run_id",
+              "displayName": "run_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "attempts",
+              "displayName": "attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "progress",
+              "displayName": "progress",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "at",
+              "displayName": "at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "8dc5e317-9fd5-43ec-b944-7f45dd9a293a",
+      "name": "Insert Wait Row",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        4048,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Agents of this step whose awaited role just delivered, and starts queued while this run was busy.\n// Each wake-up names the row it claims; only a claim that really removes the row wakes (see Claimed).\nconst organisation = $('Prepare').first().json.organisation;\nreturn ($input.first().json.wake || []).filter(function (w) { return w.claimId !== null && w.claimId !== undefined && String(w.claimId).trim() !== ''; }).map(function (w) {\n  return { json: { claimId: w.claimId, agentUuid: w.agentUuid, stepUuid: w.stepUuid, stepCustomId: w.stepCustomId, triggerType: 'wake', event: w.event, organisation: organisation } };\n});"
+      },
+      "id": "c47ca1a9-e26f-453e-aadd-6ca0821047f6",
+      "name": "Wake Ups",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3824,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $workflow.id }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "agentUuid": "={{ $json.agentUuid }}",
+            "stepUuid": "={{ $json.stepUuid }}",
+            "stepCustomId": "={{ $json.stepCustomId }}",
+            "triggerType": "={{ $json.triggerType }}",
+            "event": "={{ $json.event }}",
+            "organisation": "={{ $json.organisation }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "agentUuid",
+              "displayName": "agentUuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "stepUuid",
+              "displayName": "stepUuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "stepCustomId",
+              "displayName": "stepCustomId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "triggerType",
+              "displayName": "triggerType",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "any",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "organisation",
+              "displayName": "organisation",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "27ca6f3f-54a7-41cc-bdbf-767b062e1901",
+      "name": "Wake Agent",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        4496,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Settings"
+        },
+        "returnAll": true
+      },
+      "id": "5a572ef2-bdae-460c-b5e6-4080cf86dd18",
+      "name": "Get Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1344,
+        -320
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Waits"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "state": "running",
+            "step_uuid": "={{ $('Get Step').first().json.step.uuid }}",
+            "step_custom_id": "={{ $('Get Step').first().json.step.customId || '' }}",
+            "agent_uuid": "={{ $('Check Agent').first().json.agentUuid }}",
+            "agent_name": "={{ $('Check Agent').first().json.agentName }}",
+            "roles": "",
+            "waits_for": "",
+            "reason": "",
+            "record_keys": "={{ $('Prepare').first().json.recordKeys }}",
+            "event": "",
+            "run_id": "={{ $execution.id }}",
+            "attempts": "={{ $('Prepare').first().json.attempt }}",
+            "progress": "",
+            "at": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "state",
+              "displayName": "state",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "step_uuid",
+              "displayName": "step_uuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "step_custom_id",
+              "displayName": "step_custom_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "agent_uuid",
+              "displayName": "agent_uuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "agent_name",
+              "displayName": "agent_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "roles",
+              "displayName": "roles",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "waits_for",
+              "displayName": "waits_for",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reason",
+              "displayName": "reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "record_keys",
+              "displayName": "record_keys",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "run_id",
+              "displayName": "run_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "attempts",
+              "displayName": "attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "progress",
+              "displayName": "progress",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "at",
+              "displayName": "at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "8c0ffeae-bfa6-475b-9439-3a071f9b18fa",
+      "name": "Add Lease",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1792,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Waits"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "step_uuid",
+              "keyValue": "={{ $('Get Step').first().json.step.uuid }}"
+            },
+            {
+              "keyName": "agent_uuid",
+              "keyValue": "={{ $('Check Agent').first().json.agentUuid }}"
+            },
+            {
+              "keyName": "state",
+              "keyValue": "running"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "45bc96a3-c9d4-4e23-8de3-ca30824f82d6",
+      "name": "Get Leases",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2016,
+        -320
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Dead leases, and this run's own lease when it may not start.\nreturn ($input.first().json.remove || []).filter(function (id) { return id !== null && id !== undefined && String(id).trim() !== ''; }).map(function (id) { return { json: { id: id } }; });"
+      },
+      "id": "f2bfc577-2aec-4487-bee4-679aacb2f1f3",
+      "name": "Start Removals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2464,
+        -544
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.start }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f179370a-dcf9-404d-9c2f-9dd494bad3df",
+      "name": "May Start?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2464,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The agent is busy with the same records: this start runs when that run ends.\nconst row = $input.first().json.queueRow;\nif (!row) return [];\nreturn [{ json: Object.assign({}, row, { progress: String(row.progress || ''), attempts: Number(row.attempts) || 0 }) }];"
+      },
+      "id": "f80b1a47-dbbc-4983-bef1-984467738de6",
+      "name": "Queue Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2688,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Share Cache"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "key",
+              "keyValue": "={{ $json.cacheKey }}"
+            }
+          ]
+        },
+        "limit": 1,
+        "orderBy": true
+      },
+      "id": "1f54a6fa-2672-4179-95bd-097b009c3e92",
+      "name": "Get Cached Share",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1568,
+        -96
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// A share decision is reused while rules, step, roles and the kind of trigger stay the same (cacheKey, no record data).\n// Check Share checks a cached answer again like a fresh one.\nconst input = $('Role Share Input').first().json;\nconst hours = Number($('Resolve Settings').first().json.settings.shareCacheHours) || 0;\nconst row = $input.first().json || {};\nlet output = null;\nif (hours > 0 && input.cacheKey && row.key === input.cacheKey && typeof row.answer === 'string' && row.answer) {\n  const at = Date.parse(String(row.at || row.createdAt || ''));\n  if (Number.isFinite(at) && Date.now() - at <= hours * 3600000) {\n    try { output = JSON.parse(row.answer); } catch (e) { output = null; }\n    if (!output || typeof output !== 'object' || Array.isArray(output)) output = null;\n  }\n}\nreturn [{ json: { cached: output !== null, output: output, prompt: input.prompt, systemMessage: input.systemMessage } }];"
+      },
+      "id": "e30d73b4-d87c-4868-ad05-d7b287103457",
+      "name": "Cached Share",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.cached }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "2adaf543-974c-4604-ae1d-9f9241322719",
+      "name": "Use Cache?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1856,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Store a fresh share decision that passed Check Share; a cached or stale one is not stored again.\nif (!$('Role Share').isExecuted) return [];\nconst hours = Number($('Resolve Settings').first().json.settings.shareCacheHours) || 0;\nconst key = $('Role Share Input').first().json.cacheKey;\nlet output = null;\ntry { const r = $('Role Share').first(); output = r && r.json ? r.json.output : null; } catch (e) { output = null; }\nif (hours <= 0 || !key || !output || typeof output !== 'object') return [];\nreturn [{ json: { key: key, answer: JSON.stringify(output).slice(0, 50000), at: new Date().toISOString() } }];"
+      },
+      "id": "5b0feeed-ddea-410e-98bd-5b765c6484c3",
+      "name": "Share Cache Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Share Cache"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "key",
+              "keyValue": "={{ $json.key }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8a566ebf-e9db-4675-a2e8-d1295decaa58",
+      "name": "Delete Old Share",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2464,
+        -176
+      ]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Share Cache"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "key": "={{ $json.key }}",
+            "answer": "={{ $json.answer }}",
+            "at": "={{ $json.at }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "key",
+              "displayName": "key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "answer",
+              "displayName": "answer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "at",
+              "displayName": "at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "95e6ac0b-e6c1-4b34-9174-1dc887d4411b",
+      "name": "Store Share",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2464,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Waits"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyValue": "={{ $json.claimId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "52cc97b5-8d07-4a3e-a6a0-dc0168fe3008",
+      "name": "Claim Wait",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        4048,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Wake only the agents whose row this run removed; another run that planned at the same time got nothing.\nconst got = {};\n$input.all().forEach(function (i) { if (i.json && i.json.id !== undefined && i.json.id !== null) got[String(i.json.id)] = true; });\nconst seen = {};\nreturn $('Wake Ups').all().map(function (i) { return i.json; }).filter(function (w) {\n  const k = String(w.claimId);\n  if (!got[k] || seen[k]) return false;\n  seen[k] = true;\n  return true;\n}).map(function (w) {\n  return { json: { agentUuid: w.agentUuid, stepUuid: w.stepUuid, stepCustomId: w.stepCustomId, triggerType: w.triggerType, event: w.event, organisation: w.organisation } };\n});"
+      },
+      "id": "936e2e63-8ec8-490f-a45b-9a474c6ce836",
+      "name": "Claimed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4272,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Waits"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "run_id",
+              "keyValue": "={{ $execution.id }}"
+            },
+            {
+              "keyName": "state",
+              "keyValue": "running"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "05550d06-57d5-4303-b462-50575557bad6",
+      "name": "Release Lease",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3200,
+        320
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// The agent or the role share failed: its lease is released above, so the next start is not held back.\n// The run still ends as an error, so the error workflow of this installation reports it.\nconst pick = function (name, branch) { try { return $(name).first(branch).json; } catch (err) { return null; } };\nconst e = pick('Agent', 1) || pick('Role Share', 1) || {};\nconst msg = String((e && (e.error && (e.error.message || e.error)) || e.message) || 'unknown error');\nthrow new Error('Agent run failed: ' + msg.slice(0, 500));"
+      },
+      "id": "f476134a-9ee6-4081-affc-708a97f5fd28",
+      "name": "Run Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4768,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "run-started",
+              "leftValue": "={{ $json.started }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "300225f6-485d-433e-b3db-30b1715b6ec4",
+      "name": "Run Started?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// roleALPHA refused the run token. No run without it, and no fallback to the account's view.\n// Paused, over budget or temporarily unknown: the run is skipped. A setup problem must reach a person.\nconst prep = $('Prepare').first().json;\nconst r = $input.first().json;\nconst out = { agentRunId: $execution.id, agentUuid: prep.agentUuid, skipped: true, refused: true, code: r.code, reaction: r.reaction,\n  output: 'Not run: roleALPHA refused the run (' + r.code + ', ' + r.reaction + ').' };\nif (['informAdmin', 'fixConfig', 'endRun', 'renewAccountToken'].indexOf(r.reaction) >= 0) {\n  throw new Error('roleALPHA refused the run of agent ' + prep.agentUuid + ': ' + r.code + ' (' + r.reaction + '). ' + (r.reason || ''));\n}\nreturn [{ json: out }];"
+      },
+      "id": "b6b53b37-4b23-4215-8dc8-a50f8c68f672",
+      "name": "Run Refused",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Read roleALPHA as your agent: roles, persons, processes, policies and how they relate. operation, with its args as JSON text (the organisation is added): get_entity_details {\"entityUuid\"}; get_entity_relationships {\"entityUuid\"}; search_entities {\"query\", optional \"entityType\": person, role, process, policy, agent, competence}; search_persons {\"query\"}; find_responsible {\"target\": name or uuid}. Returns ok, result or error.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA: Read"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "agentUuid": "={{ $('Prepare').first().json.agentUuid }}",
+            "runId": "={{ $execution.id }}",
+            "organisation": "={{ $('Prepare').first().json.organisation }}",
+            "tool": "={{ $fromAI('operation', 'roleALPHA operation name only, e.g. find_responsible, or list', 'string') }}",
+            "toolArgs": "={{ $fromAI('args', 'JSON text with the operation arguments, e.g. {\"entityUuid\":\"...\"} or {\"query\":\"...\"}', 'string') }}"
+          },
+          "schema": [
+            {
+              "id": "agentUuid",
+              "displayName": "agentUuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "runId",
+              "displayName": "runId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "organisation",
+              "displayName": "organisation",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "tool",
+              "displayName": "tool",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "toolArgs",
+              "displayName": "toolArgs",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "matchingColumns": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        }
+      },
+      "id": "73042430-7ae4-4cc6-a2ee-f92c9bf5ecfd",
+      "name": "rolealpha_read",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        3120,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Routes"
+        },
+        "returnAll": true
+      },
+      "id": "fc558ad3-30f4-4191-932c-d452eb25f8ae",
+      "name": "Get Routes",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2688,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per successor step: its custom ID names the event route that starts it.\n// Without successors the step itself is read once and matches no route.\nconst step = $('Get Step').first().json.step || {};\nconst next = (step.successors || []).map(function (s) { return { json: { uuid: s.uuid } }; });\nreturn next.length ? next : [{ json: { uuid: step.uuid } }];"
+      },
+      "id": "4fc3c84b-471e-4396-b648-a8e19811905b",
+      "name": "Successor Steps",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2912,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Propose changes in roleALPHA as your agent: new or changed roles, process steps, policies and their relationships. They are drafts until a person approves them. operation, with its args as JSON text (the organisation is added): search_my_drafts {optional \"query\", \"entityType\"}; describe_entity_type {\"entity_type\": Roles, Value Creation (process steps), Policies, AI Agents or Competences} returns the fields and which are required; update_entity_draft {\"entity_uuid\", \"fields\": {only the fields that change}} changes an existing entity; create_entity_draft {\"entity_type\", \"name\", \"data\": {the fields}} only for an entity that does not exist yet; describe_relationship_types {} returns the ids; create_relationship_draft {\"source_uuid\", \"target_uuid\", \"rel_type_id\"}. Returns ok, result or error.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA: Draft"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "agentUuid": "={{ $('Prepare').first().json.agentUuid }}",
+            "runId": "={{ $execution.id }}",
+            "organisation": "={{ $('Prepare').first().json.organisation }}",
+            "tool": "={{ $fromAI('operation', 'roleALPHA operation name only, e.g. update_entity_draft or search_my_drafts', 'string') }}",
+            "toolArgs": "={{ $fromAI('args', 'JSON text with the operation arguments, e.g. {\"entity_type\":\"Roles\"}', 'string') }}",
+            "allowed": "={{ $('Check Agent').first().json.tools.includes('rolealpha_draft') }}"
+          },
+          "schema": [
+            {
+              "id": "agentUuid",
+              "displayName": "agentUuid",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "runId",
+              "displayName": "runId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "organisation",
+              "displayName": "organisation",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "allowed",
+              "displayName": "allowed",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "tool",
+              "displayName": "tool",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "toolArgs",
+              "displayName": "toolArgs",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "matchingColumns": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        }
+      },
+      "id": "65fcd6bf-695a-4b01-9d66-bf3f51ec923f",
+      "name": "rolealpha_draft",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        3760,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Last Runs"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "agent_uuid",
+              "keyValue": "={{ $('Run Request').first().json.agentUuid }}"
+            },
+            {
+              "keyName": "step_uuid",
+              "keyValue": "={{ $('Run Request').first().json.stepUuid }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "9c4488c6-c53c-4595-bb41-ac9c7c207149",
+      "name": "Load Last Run",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3424,
+        480
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// A scheduled step run failed. The scheduler recorded it before the start, so it would count as done for the whole period.\n// Set the row back to the run before, so the scheduler retries it (no sooner than 30 minutes, see Due Runs).\n// After three failures in a row the run counts as done for this period; the error workflow reports every failure.\nconst MAX_FAILURES = 3;\nconst req = $('Run Request').first().json;\nconst p = $('Prepare').first().json;\nconst rows = $input.all().map(function (i) { return i.json; }).filter(function (r) { return r && r.id !== undefined && r.id !== null; });\nif (String(req.triggerType || '') !== 'schedule' || p.mode !== 'step' || !rows.length) return [{ json: { reopen: false } }];\nconst r = rows[0];\nconst failures = (Number(r.failures) || 0) + 1;\nif (failures >= MAX_FAILURES) return [{ json: { reopen: true, id: r.id, last_run_at: String(r.last_run_at || ''), failures: 0, failed_at: '' } }];\nreturn [{ json: { reopen: true, id: r.id, last_run_at: String(r.previous_run_at || ''), failures: failures, failed_at: new Date().toISOString() } }];\n"
+      },
+      "id": "f11ef668-4ba0-45ee-a009-6c0ba7da092b",
+      "name": "Retry Plan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3648,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.reopen === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "28c64c01-bbad-4cbb-9f1f-025f7fe1d4b6",
+      "name": "Reopen?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3872,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Last Runs"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyValue": "={{ $json.id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "last_run_at": "={{ $json.last_run_at }}",
+            "failures": "={{ $json.failures }}",
+            "failed_at": "={{ $json.failed_at }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "last_run_at",
+              "displayName": "last_run_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "failures",
+              "displayName": "failures",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "failed_at",
+              "displayName": "failed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "81beefdf-2357-4c91-a810-5160fcca5f5a",
+      "name": "Reopen Run",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        4096,
+        400
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "agentUuid": "={{ $('Prepare').first().json.agentUuid }}",
+        "agentOptions": {
+          "requireActive": true,
+          "requireGuardrails": true,
+          "view": "caller"
+        },
+        "connectAs": "agent",
+        "runAgentUuid": "={{ $('Prepare').first().json.agentUuid }}",
+        "organisation": "={{ $('Prepare').first().json.organisation }}",
+        "endpointUrl": "https://rolealpha.app/api/mcp"
+      },
+      "id": "791137bc-0ae8-485a-b106-5d1045d2aa2d",
+      "name": "Get Context",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        448,
+        112
+      ],
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "responsibility",
+        "operation": "getStep",
+        "connectAs": "agent",
+        "runAgentUuid": "={{ $('Prepare').first().json.agentUuid }}",
+        "organisation": "={{ $('Prepare').first().json.organisation }}",
+        "step": "={{ $('Prepare').first().json.step }}",
+        "responsibilityOptions": {
+          "resolveHolders": true,
+          "roleDetails": true
+        },
+        "endpointUrl": "https://rolealpha.app/api/mcp"
+      },
+      "id": "0f411f64-d4b9-4157-83c1-0d8d3636096c",
+      "name": "Get Step",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        96
+      ],
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "responsibility",
+        "operation": "checkResponsibility",
+        "connectAs": "agent",
+        "runAgentUuid": "={{ $('Prepare').first().json.agentUuid }}",
+        "organisation": "={{ $('Prepare').first().json.organisation }}",
+        "roleUuids": "={{ $('Check Agent').first().json.roleUuids.join(',') }}",
+        "step": "={{ $json.step.uuid }}",
+        "responsibilityOptions": {
+          "failIfDenied": true
+        },
+        "endpointUrl": "https://rolealpha.app/api/mcp"
+      },
+      "id": "9689af8c-9fed-4f9b-8c4f-ab7ed95bf8d6",
+      "name": "Check Responsibility",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        1344,
+        96
+      ],
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "prompt",
+        "bundle": "={{ JSON.stringify($('Get Context').first().json.bundle) }}",
+        "stepJson": "={{ JSON.stringify($('Get Step').first().json.step) }}",
+        "triggerType": "={{ $('Prepare').first().json.triggerType }}",
+        "event": "={{ JSON.stringify($('Prepare').first().json.event) }}",
+        "share": "={{ JSON.stringify($('Check Share').first().json) }}",
+        "extraRules": "={{ $json.extraRules }}",
+        "memory": "={{ JSON.stringify($('Select Memory').first().json) }}",
+        "knowledge": "[]"
+      },
+      "id": "daa1e418-8233-418c-91b4-b669afee379a",
+      "name": "Build Prompt",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        2688,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "share",
+        "bundle": "={{ JSON.stringify($('Get Context').first().json.bundle) }}",
+        "stepJson": "={{ JSON.stringify($('Get Step').first().json.step) }}",
+        "triggerType": "={{ $('Prepare').first().json.triggerType }}",
+        "event": "={{ JSON.stringify($('Prepare').first().json.event) }}",
+        "roles": "={{ JSON.stringify($('Check Responsibility').first().json.roles || []) }}"
+      },
+      "id": "067b9c35-948d-4171-a9e3-1cc5460bb633",
+      "name": "Role Share Input",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        1568,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "share",
+        "operation": "check",
+        "shareInput": "={{ JSON.stringify($('Role Share Input').first().json) }}",
+        "answer": "={{ JSON.stringify($json.output) }}"
+      },
+      "id": "62c60407-e6c8-40cf-8d6a-a29d917ccd4a",
+      "name": "Check Share",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        2016,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "wait",
+        "run": "={{ JSON.stringify({ runId: $execution.id, stepUuid: $('Get Step').first().json.step.uuid, stepCustomId: $('Get Step').first().json.step.customId, agentUuid: $('Check Agent').first().json.agentUuid, agentName: $('Check Agent').first().json.agentName, roleUuids: $('Check Share').first().json.roles.map(r => r.uuid), recordKeys: $('Prepare').first().json.recordKeys, startedAt: $('Prepare').first().json.startedAt, event: $('Prepare').first().json.event, attempt: $('Prepare').first().json.attempt }) }}",
+        "settingRows": "={{ $('Get Settings').all().map(i => i.json).filter(r => r && r.key) }}",
+        "waitOptions": {}
+      },
+      "id": "279e37bc-fc3b-4c84-9d11-ca9fde9bb536",
+      "name": "Plan After Run",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        3600,
+        96
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "settings",
+        "settingRows": "={{ $input.all().map(i => i.json).filter(r => r && r.key) }}",
+        "settingsAgent": "={{ $('Check Agent').first().json.agentUuid }}",
+        "settingsStep": "={{ $('Get Step').first().json.step.uuid }}",
+        "settingsStepCustomId": "={{ $('Get Step').first().json.step.customId || '' }}"
+      },
+      "id": "129cf4fa-3e09-403c-998d-99611a350316",
+      "name": "Resolve Settings",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        1568,
+        -320
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "wait",
+        "operation": "checkStart",
+        "run": "={{ JSON.stringify({ runId: $execution.id, stepUuid: $('Get Step').first().json.step.uuid, stepCustomId: $('Get Step').first().json.step.customId, agentUuid: $('Check Agent').first().json.agentUuid, agentName: $('Check Agent').first().json.agentName, recordKeys: $('Prepare').first().json.recordKeys, event: $('Prepare').first().json.event, attempt: $('Prepare').first().json.attempt }) }}",
+        "settingRows": "={{ $('Get Settings').all().map(i => i.json).filter(r => r && r.key) }}",
+        "waitOptions": {}
+      },
+      "id": "ece3319b-0837-4f4a-b015-6f31a5c3c18a",
+      "name": "Check Start",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        2240,
+        -320
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "startRun",
+        "runAgentUuid": "={{ $json.agentUuid }}",
+        "organisation": "={{ $json.organisation }}",
+        "endpointUrl": "https://rolealpha.app/api/mcp"
+      },
+      "id": "8e65aa4d-0b64-47c0-b52b-02c3e8e69fde",
+      "name": "Start Run",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        336,
+        -96
+      ],
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "responsibility",
+        "operation": "getStep",
+        "connectAs": "agent",
+        "runAgentUuid": "={{ $('Prepare').first().json.agentUuid }}",
+        "organisation": "={{ $('Prepare').first().json.organisation }}",
+        "step": "={{ $json.uuid }}",
+        "responsibilityOptions": {
+          "resolveHolders": true,
+          "roleDetails": false
+        },
+        "endpointUrl": "https://rolealpha.app/api/mcp"
+      },
+      "id": "e594fbf4-ea0d-447c-b579-397a0197143c",
+      "name": "Get Successors",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        3136,
+        96
+      ],
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": ""
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Memory"
+        },
+        "returnAll": true
+      },
+      "id": "494018b3-5d68-4c7f-84f9-0cc43f4844ba",
+      "name": "Get Memory",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2240,
+        240
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "memory",
+        "operation": "select",
+        "bundle": "={{ JSON.stringify($('Get Context').first().json.bundle) }}",
+        "stepJson": "={{ JSON.stringify($('Get Step').first().json.step) }}",
+        "recordKeys": "={{ $('Prepare').first().json.recordKeys }}",
+        "settingRows": "={{ JSON.stringify($('Get Settings').all().map(i => i.json).filter(r => r && r.key)) }}"
+      },
+      "id": "492951b6-d33a-4d87-bdef-4c0bed66ed5f",
+      "name": "Select Memory",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        2352,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Remember one short fact for one of your roles, so later runs know it. Kept at once, without approval. fact: one fact, under 500 characters, no names of persons, contact data or secrets. scope: role (default: lasting experience of the role), step (a note only for this step) or records (only for these records of this step). role: name of the role; empty if there is only one. Write experience, not rules. topic: a few words; a newer fact on the same topic replaces the older one. forget: true to forget the topic, with fact empty. A refusal comes back as ok=false with the reason.",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA: Remember"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "fact": "={{ $fromAI('fact', 'One short fact to remember, under 500 characters; empty when forgetting', 'string') }}",
+            "role": "={{ $fromAI('role', 'Name of your role (or circle for scope circle) the fact belongs to; empty if there is only one', 'string') }}",
+            "scope": "={{ $fromAI('scope', 'role, step or records; empty for role', 'string') }}",
+            "topic": "={{ $fromAI('topic', 'A few words naming what the fact is about', 'string') }}",
+            "forget": "={{ $fromAI('forget', 'true to forget the topic, otherwise false', 'string') }}",
+            "bundle": "={{ JSON.stringify($('Get Context').first().json.bundle) }}",
+            "step": "={{ JSON.stringify($('Get Step').first().json.step) }}",
+            "recordKeys": "={{ $('Prepare').first().json.recordKeys }}",
+            "runId": "={{ $execution.id }}",
+            "settingRows": "={{ JSON.stringify($('Get Settings').all().map(i => i.json).filter(r => r && r.key)) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "fact",
+              "displayName": "fact",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "role",
+              "displayName": "role",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "scope",
+              "displayName": "scope",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "topic",
+              "displayName": "topic",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "forget",
+              "displayName": "forget",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "bundle",
+              "displayName": "bundle",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "step",
+              "displayName": "step",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "recordKeys",
+              "displayName": "recordKeys",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "runId",
+              "displayName": "runId",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "settingRows",
+              "displayName": "settingRows",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        }
+      },
+      "id": "74d1d5e7-cd78-4bea-bcc3-68f813ec7a24",
+      "name": "remember",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        3808,
+        336
+      ]
+    },
+    {
+      "id": "debf1430-4eb7-4fd7-b338-f6d10a568f6d",
+      "name": "Stale Share",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1984,
+        320
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// The fresh share call failed (e.g. model output cut off at the token limit or not in the required format).\n// Fall back to the last decision stored for the same cacheKey, even when it is older than shareCacheHours:\n// the key covers rules, step, roles and the kind of trigger (no record data), so it answers the same question,\n// and Check Share checks it again against roleALPHA. Without such a row the run fails as before and the error workflow reports it.\nconst MAX_HOURS = 720;\nconst hours = Number($('Resolve Settings').first().json.settings.shareCacheHours) || 0;\nconst input = $('Role Share Input').first().json;\nlet row = {};\ntry { row = $('Get Cached Share').first().json || {}; } catch (e) { row = {}; }\nconst err = $input.first().json || {};\nconst shareError = String((err.error && (err.error.message || err.error)) || err.message || 'unknown error').slice(0, 500);\nlet output = null;\nif (hours > 0 && input.cacheKey && row.key === input.cacheKey && typeof row.answer === 'string' && row.answer) {\n  const at = Date.parse(String(row.at || row.createdAt || ''));\n  if (Number.isFinite(at) && Date.now() - at <= MAX_HOURS * 3600000) {\n    try { output = JSON.parse(row.answer); } catch (e) { output = null; }\n    if (!output || typeof output !== 'object' || Array.isArray(output)) output = null;\n  }\n}\nreturn [{ json: { stale: output !== null, output: output, staleAt: output ? String(row.at || row.createdAt || '') : '', shareError: shareError } }];"
+      }
+    },
+    {
+      "id": "09d208ce-4241-4fed-943a-7f71c26b1dfc",
+      "name": "Stale Share?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2208,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.stale === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a7641c82-fea8-5e06-8700-2a2b0e7bb938",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        110,
+        292
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "103b2f04-2fec-54c4-8b38-6e5c71d95fe7",
+              "name": "organisation",
+              "value": "Your organisation",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Run Request": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Agent": {
+      "main": [
+        [
+          {
+            "node": "Get Step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Share Format": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Role Share",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Share?": {
+      "main": [
+        [
+          {
+            "node": "Get Routes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Not My Part",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "wait_for": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agent": {
+      "main": [
+        [
+          {
+            "node": "Get Waits",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Release Lease",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Removals": {
+      "main": [
+        [
+          {
+            "node": "Delete Wait Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Done Row": {
+      "main": [
+        [
+          {
+            "node": "Insert Wait Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add Lease": {
+      "main": [
+        [
+          {
+            "node": "Get Leases",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Removals": {
+      "main": [
+        [
+          {
+            "node": "Delete Wait Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "May Start?": {
+      "main": [
+        [
+          {
+            "node": "Role Share Input",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Queue Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Row": {
+      "main": [
+        [
+          {
+            "node": "Insert Wait Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Cached Share": {
+      "main": [
+        [
+          {
+            "node": "Cached Share",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cached Share": {
+      "main": [
+        [
+          {
+            "node": "Use Cache?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use Cache?": {
+      "main": [
+        [
+          {
+            "node": "Check Share",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Role Share",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Share Cache Row": {
+      "main": [
+        [
+          {
+            "node": "Delete Old Share",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Store Share",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Not My Part": {
+      "main": [
+        [
+          {
+            "node": "Get Waits",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wake Ups": {
+      "main": [
+        [
+          {
+            "node": "Claim Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Wait": {
+      "main": [
+        [
+          {
+            "node": "Claimed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claimed": {
+      "main": [
+        [
+          {
+            "node": "Wake Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Started?": {
+      "main": [
+        [
+          {
+            "node": "Get Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run Refused",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "rolealpha_read": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Routes": {
+      "main": [
+        [
+          {
+            "node": "Successor Steps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "rolealpha_draft": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Release Lease": {
+      "main": [
+        [
+          {
+            "node": "Load Last Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Last Run": {
+      "main": [
+        [
+          {
+            "node": "Retry Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry Plan": {
+      "main": [
+        [
+          {
+            "node": "Reopen?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reopen?": {
+      "main": [
+        [
+          {
+            "node": "Reopen Run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Step": {
+      "main": [
+        [
+          {
+            "node": "Check Responsibility",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Rules": {
+      "main": [
+        [
+          {
+            "node": "Build Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Prompt": {
+      "main": [
+        [
+          {
+            "node": "Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Role Share": {
+      "main": [
+        [
+          {
+            "node": "Check Share",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stale Share",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Share": {
+      "main": [
+        [
+          {
+            "node": "Has Share?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Share Cache Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Waits": {
+      "main": [
+        [
+          {
+            "node": "Plan After Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan After Run": {
+      "main": [
+        [
+          {
+            "node": "Removals",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Done Row",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wake Ups",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Run Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Responsibility": {
+      "main": [
+        [
+          {
+            "node": "Get Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Settings": {
+      "main": [
+        [
+          {
+            "node": "Resolve Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Settings": {
+      "main": [
+        [
+          {
+            "node": "Add Lease",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Leases": {
+      "main": [
+        [
+          {
+            "node": "Check Start",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Start": {
+      "main": [
+        [
+          {
+            "node": "Start Removals",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "May Start?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Role Share Input": {
+      "main": [
+        [
+          {
+            "node": "Get Cached Share",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare": {
+      "main": [
+        [
+          {
+            "node": "Start Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Run": {
+      "main": [
+        [
+          {
+            "node": "Run Started?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Successor Steps": {
+      "main": [
+        [
+          {
+            "node": "Get Successors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Successors": {
+      "main": [
+        [
+          {
+            "node": "Get Memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Context": {
+      "main": [
+        [
+          {
+            "node": "Check Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Share": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Role Share",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Result": {
+      "main": [
+        []
+      ]
+    },
+    "Get Memory": {
+      "main": [
+        [
+          {
+            "node": "Select Memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Memory": {
+      "main": [
+        [
+          {
+            "node": "Run Rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "remember": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stale Share": {
+      "main": [
+        [
+          {
+            "node": "Stale Share?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stale Share?": {
+      "main": [
+        [
+          {
+            "node": "Check Share",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Release Lease",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reopen Run": {
+      "main": [
+        [
+          {
+            "node": "Run Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Prepare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

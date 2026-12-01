@@ -934,7 +934,8 @@ itself. The **roleALPHA Setup** node does it in one run:
    - **n8n API** for this n8n;
    - **Approval Seal API** with a random key;
    - **SMTP**;
-   - **Anthropic** or **OpenAI**.
+   - **Anthropic** or **OpenAI**;
+   - **Header Auth** for the webhook of the event router (a name such as `X-RoleAlpha-Key` and a long random value); the systems that send events use the same header.
 3. Create a new workflow with a **Manual Trigger** and the node **roleALPHA Setup**.
 4. On the Setup node, pick the credentials and fill in:
    - **Organisation**;
@@ -942,20 +943,51 @@ itself. The **roleALPHA Setup** node does it in one run:
    - **Mail From**, **Language**, **Model**.
 5. Run **Preview** to see what it would do, then **Set Up**.
 
-It creates three workflows, filled in and wired:
+It creates the data tables the workflows need, then ten workflows, filled in and wired:
 
 | Workflow | What it does |
 |---|---|
+| **roleALPHA: Runner** | Runs one agent on one step, as that agent: run token, context, share of the step, memory, the agent with its tools, waits and wake-ups, retries. |
+| **roleALPHA: Read**, **roleALPHA: Draft**, **roleALPHA: Remember** | The runner's tools: read roleALPHA as the agent, propose drafts (only for agents whose capabilities name drafts), remember facts for a role. |
+| **roleALPHA: Scheduler** | Every 15 minutes: starts every step that is due by its frequency for the active agents responsible for it, wakes waits nobody answered, escalates stuck waits by mail to the role that leads the circle. |
+| **roleALPHA: Event Router** | One webhook for all systems at `<n8n URL>/webhook/rolealpha-event`: an event starts the agents of its step, or asks the people deciding on it. |
+| **roleALPHA: Housekeeping** | Every night: removes remembered facts that were replaced, forgotten or have expired. |
 | **roleALPHA: Check the chains** | Every morning, and after each change the builder sees: does n8n run every step of every value stream? The report goes to whoever is accountable for the value stream, and only when its gaps changed. |
 | **roleALPHA: Approve workflow drafts** | The links in the approval and undo mails, at `<n8n URL>/webhook/rolealpha-workflow-approval`. |
 | **roleALPHA: Workflows follow the organisation** | The Workflow Builder, with the autonomy levels from roleALPHA, the digest and undo. |
 
+The data tables are found by name and created when missing, with their columns: **roleALPHA
+Waits**, **Settings**, **Share Cache**, **Last Runs**, **Memory** and **Routes**. A table that
+exists is used as it is.
+
 What Setup fills in:
-- in every *Settings* node: organisation, endpoint, governing steps, URLs and sender;
-- every credential, by its type;
+- in every *Settings* node: organisation, endpoint, governing steps, URLs, sender and time zone;
+- the roleALPHA endpoint in every roleALPHA node;
+- every credential, by its type, and every table, by its name;
+- the calls between the kit workflows (Read, Draft and Remember in the runner, the runner in
+  scheduler and router, the chain check in the builder);
 - the model;
 - **Internal Hosts** (the host of the n8n URL, plus what you add in *Options*);
-- the call from the builder to the chain check.
+- **Agent Tools**: your own workflows, attached to the agent of the runner.
+
+**Events.** A system starts a step with a POST to the event router, with the header of the
+credential:
+
+```json
+{ "event": "ticket:new", "keys": [4711] }
+```
+
+or `{ "source": "ticket", "state": "new", "keys": [4711] }`. The rows of **roleALPHA Routes** say
+which step an event starts: `source`, `state`, `step` (custom ID) and `action`. `run` starts every
+active agent filling a role responsible for the step; `decide` mails the people deciding on the
+step, and their decision happens in the system, whose next event comes back. Notation and
+systems are yours: anything that can send an HTTP request is a system.
+
+**Agent tools.** Each name in **Agent Tools** is a workflow of your own with an Execute Workflow
+Trigger. Its description becomes the description of the tool, and its inputs are filled from
+the run (`agentUuid`, `runId`, `organisation`, `stepUuid`, `stepCustomId`, `recordKeys`,
+`roleUuids`) or by the model. The tool checks rights itself, for example against the domains of
+the agent's roles; the runner tells the agent to use it only as its description says.
 
 Then it activates the workflows. An activation that n8n refuses, for example because of a
 credential that is not filled in, is reported in `activateError`; the rest goes on.
@@ -973,19 +1005,23 @@ part, the package version and the hash of what Setup wrote:
 
 | Option | What it sets |
 |---|---|
-| **Parts** | Only some of the workflows. Leave out the builder where another loop already follows the organisation. |
-| **Route Table** | The data table with your routes, for the chain check. |
+| **Parts** | Only some of the workflows. Leave out the builder where another loop already follows the organisation, and the runner, scheduler and router where hand-built ones run. |
+| **Agent Tools** | Your own workflows as tools of the agents (names or IDs). |
+| **Route Table** | Another data table with your routes for the chain check; default the kit's **roleALPHA Routes**. |
+| **Time Zone** | Of the scheduler. |
 | **Runner Workflow** | The runner, for the builder's templates. |
 | **Governing Step**, **Code Governing Step** | Custom IDs in roleALPHA. |
 | **Chain Check Schedule** | When the daily chain check runs. |
 | **Activate** | Whether to activate the workflows. |
 
 What stays with each organisation is what no package can know:
-- **In roleALPHA:** the service account, the governing step with its deciding role, value streams,
-  roles and agents.
-- **The systems:** the route table and the adapters to its own systems.
+- **In roleALPHA:** the service account (with *Run AI agents* and the agents it may run), the
+  governing step with its deciding role, value streams, roles and agents.
+- **The systems:** the rows of roleALPHA Routes, the senders of events in each system, and the
+  agent tools that reach into them.
 
-The runner, the scheduler and the event router are not part of the kit yet.
+The runner does not report usage yet, so agent budgets do not count runs of the kit; and
+knowledge pages of roles are not part of the kit (remembered facts are).
 
 ### Updating
 

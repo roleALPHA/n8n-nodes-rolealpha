@@ -1,0 +1,204 @@
+{
+  "name": "roleALPHA: Housekeeping",
+  "nodes": [
+    {
+      "id": "15f378be-9872-5e27-8238-bc62c0ea406b",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        -520
+      ],
+      "parameters": {
+        "content": "## roleALPHA: Housekeeping\nEvery night: **Memory: Consolidate** deletes the remembered facts that were replaced, forgotten or have expired, and keeps at most *keepMemoryFacts* per role (roleALPHA Settings).",
+        "width": 660,
+        "height": 160
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 3,
+              "triggerAtMinute": 30
+            }
+          ]
+        }
+      },
+      "id": "66aecdb9-de08-4324-9830-aba4eb59aaca",
+      "name": "Every Night",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Settings"
+        },
+        "returnAll": true
+      },
+      "id": "af00aafb-0162-42b7-b5f9-c328cf49206a",
+      "name": "Get Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        224,
+        0
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Memory"
+        },
+        "returnAll": true
+      },
+      "id": "f7d298ef-6e4a-4beb-af5a-7ae40a91e542",
+      "name": "Get Memory",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        448,
+        0
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "memory",
+        "operation": "consolidate",
+        "settingRows": "={{ JSON.stringify($('Get Settings').all().map(i => i.json).filter(r => r && r.key)) }}"
+      },
+      "id": "8cbbcdab-d61d-42ce-8a92-a0796d1365a7",
+      "name": "Consolidate",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        672,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per row to delete: replaced, forgotten, expired or over keepMemoryFacts per role.\nreturn ($input.first().json.remove || []).map(function (id) { return { json: { id: id } }; });"
+      },
+      "id": "de98f631-6b18-44d2-9f49-e3a1705f8be8",
+      "name": "Removals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "",
+          "cachedResultName": "roleALPHA Memory"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "id",
+              "condition": "eq",
+              "keyValue": "={{ $json.id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5fff3d73-c200-430a-a345-0a2e842174bb",
+      "name": "Delete Rows",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Every Night": {
+      "main": [
+        [
+          {
+            "node": "Get Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Settings": {
+      "main": [
+        [
+          {
+            "node": "Get Memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Memory": {
+      "main": [
+        [
+          {
+            "node": "Consolidate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consolidate": {
+      "main": [
+        [
+          {
+            "node": "Removals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Removals": {
+      "main": [
+        [
+          {
+            "node": "Delete Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
