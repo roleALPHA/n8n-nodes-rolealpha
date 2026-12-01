@@ -1,8 +1,9 @@
 /**
  * Workflows that follow the organisation. When a step is created or changed in roleALPHA,
  * or an entity a workflow is bound to, a model proposes to create, update or deactivate an n8n workflow. The
- * proposal never goes live by itself: it becomes an inactive draft, a person filling the
- * deciding role approves it, and only then is it applied.
+ * proposal becomes an inactive draft, a person filling the deciding role approves it, and only
+ * then is it applied. Where roleALPHA sets an autonomy level that allows it (see autonomy.ts),
+ * a draft of low risk is applied at once, and an undo record keeps the way back.
  *
  * The model call stays outside: buildPlanInput prepares it, checkPlan checks the answer.
  * The model can neither pick node types outside the allow list, nor bring in credentials
@@ -22,6 +23,11 @@ export const MANAGED_TAG = 'rolealpha-managed';
 export const DRAFT_TAG = 'rolealpha-draft';
 export const MARKER_NAME = 'roleALPHA binding';
 export const DRAFT_PREFIX = 'Draft: ';
+export const UNDO_TAG = 'rolealpha-undo';
+export const UNDO_NOTE = 'roleALPHA undo';
+export const UNDO_PREFIX = 'Undo: ';
+/** The binding of a workflow kept in an undo record, renamed so the record never counts as managed. */
+const KEPT_MARKER = 'roleALPHA binding (before)';
 
 export const DEFAULT_NODE_TYPES = [
 	'@rolealpha/n8n-nodes-rolealpha.roleAlpha',
@@ -270,7 +276,8 @@ export function summarizeOthers(raw: unknown[], customId?: string | null): Other
 	const out: OtherWorkflow[] = [];
 	for (const w of raw.map(obj)) {
 		const nodes = (Array.isArray(w.nodes) ? w.nodes : []) as N8nNode[];
-		if (w.isArchived === true || readBinding({ nodes })) continue;
+		// Managed workflows, drafts and undo records are the builder's own, never "other" workflows.
+		if (w.isArchived === true || readBinding({ nodes }) || readUndo({ nodes })) continue;
 		out.push({
 			id: String(w.id ?? ''),
 			name: String(w.name ?? ''),
@@ -453,6 +460,8 @@ export interface PlanCheck {
 	template?: string;
 	/** Code nodes that are new or changed, with the number of tests they passed. */
 	code?: Array<{ node: string; tests: number }>;
+	/** Credential types left out; a person sets them before the workflow can run. */
+	missingCredentials?: string[];
 }
 
 /** Finds the first UUID or e-mail address in a parameter tree, with its path. */
@@ -566,6 +575,7 @@ export function checkPlan(ctx: PlanContext, answerRaw: unknown, existing?: N8nWo
 	const answer = obj(parseAnswer(answerRaw));
 	const problems: string[] = [];
 	const notes: string[] = [];
+	const missing = new Set<string>();
 	const entityUuid = ctx.change.uuid;
 	const action = (['create', 'update', 'deactivate', 'none'] as const).find((a) => a === answer.action);
 	const reason = typeof answer.reason === 'string' ? answer.reason.trim().slice(0, 1000) : '';
@@ -617,6 +627,7 @@ export function checkPlan(ctx: PlanContext, answerRaw: unknown, existing?: N8nWo
 		});
 		problems.push(...made.problems);
 		notes.push(...made.notes);
+		for (const m of made.missing) missing.add(m);
 		if (!made.workflow) return base;
 		wf = made.workflow as unknown as Record<string, unknown>;
 		base.template = template;
@@ -687,7 +698,10 @@ export function checkPlan(ctx: PlanContext, answerRaw: unknown, existing?: N8nWo
 				const id = String(obj(c).id ?? '');
 				const hit = known.get(`${credType}:${id}`);
 				if (hit) creds[credType] = { id: hit.id, name: hit.name };
-				else notes.push(`Node "${nodeName}": credential "${credType}" left out; set it before approving`);
+				else {
+					notes.push(`Node "${nodeName}": credential "${credType}" left out; set it before approving`);
+					missing.add(credType);
+				}
 			}
 			if (Object.keys(creds).length > 0) node.credentials = creds;
 		}
@@ -726,7 +740,7 @@ export function checkPlan(ctx: PlanContext, answerRaw: unknown, existing?: N8nWo
 
 	const workflow: N8nWorkflow = { name, nodes, connections, settings: { executionOrder: 'v1', ...(existing?.settings ?? {}) } };
 	const ok = problems.length === 0;
-	return { ...base, ok, workflow: ok ? workflow : null, contentHash: ok ? contentHash(workflow) : null, ...(code.length > 0 ? { code } : {}) };
+	return { ...base, ok, workflow: ok ? workflow : null, contentHash: ok ? contentHash(workflow) : null, ...(code.length > 0 ? { code } : {}), ...(missing.size > 0 ? { missingCredentials: [...missing] } : {}) };
 }
 
 // ---------------------------------------------------------------- decided without a model
@@ -743,6 +757,8 @@ export interface TriageResult {
 	reason: string;
 }
 
+const RETIRED = /^(archived|retired|inactive|archiviert)$/i;
+
 /** Changes whose answer is known without asking: same result every time, and no model call. */
 export function triage(ctx: PlanContext, opts: TriageOptions = {}): TriageResult | null {
 	const { change } = ctx;
@@ -755,7 +771,7 @@ export function triage(ctx: PlanContext, opts: TriageOptions = {}): TriageResult
 	if (change.change === 'removed' || (ctx.affected ?? []).length > 0) return null;
 	const step = obj(obj(ctx.entity).step);
 	if (Object.keys(step).length === 0) return null;
-	if (/^(archived|retired|inactive|archiviert)$/i.test(String(step.status ?? ''))) return { rule: 'retired', reason: 'The step is retired and no workflow depends on it.' };
+	if (RETIRED.test(String(step.status ?? ''))) return { rule: 'retired', reason: 'The step is retired and no workflow depends on it.' };
 	if (step.subtype === 'gate') return { rule: 'decision', reason: 'A person decides this step; the approval reads who at run time, and no workflow depends on it.' };
 	if (Array.isArray(step.children) && step.children.length > 0) return { rule: 'grouping', reason: 'This process only groups other steps; they get their own proposals.' };
 	if (opts.schedulerCoversFrequency && (SCHEDULED_FREQUENCIES as readonly string[]).includes(String(step.frequency ?? ''))) {
@@ -767,6 +783,28 @@ export function triage(ctx: PlanContext, opts: TriageOptions = {}): TriageResult
 /** The answer of a rule, in the shape of a checked proposal. */
 export function decidedPlan(change: EntityChange, reason: string): PlanCheck {
 	return { ok: true, action: 'none', reason, targetWorkflowId: null, targetVersion: null, entityUuid: change.uuid, bindEntity: true, problems: [], notes: [], workflow: null, contentHash: null };
+}
+
+
+/**
+ * A deactivation that needs no model: the step is removed or retired, and exactly one active
+ * workflow exists for nothing but that step. Anything less clear goes to the model.
+ */
+export function ruleDeactivation(ctx: PlanContext): { plan: PlanCheck; rule: 'removed' | 'retired' } | null {
+	const { change } = ctx;
+	const step = obj(obj(ctx.entity).step);
+	const rule = change.change === 'removed' ? 'removed' : RETIRED.test(String(step.status ?? '')) ? 'retired' : null;
+	if (!rule) return null;
+	const affected = ctx.affected ?? [];
+	const bound = affected.filter((a) => a.as === 'bound');
+	if (bound.length !== 1 || affected.length !== 1) return null;
+	const target = ctx.workflows.find((w) => w.id === bound[0].workflowId && !w.isDraft);
+	if (!target || !target.active || target.entities.length !== 1 || target.entities[0].toLowerCase() !== change.uuid) return null;
+	const reason = rule === 'removed' ? `"${target.name}" exists only for a step that was removed from roleALPHA.` : `"${target.name}" exists only for a step that is retired in roleALPHA.`;
+	return {
+		rule,
+		plan: { ok: true, action: 'deactivate', reason, targetWorkflowId: target.id, targetVersion: target.versionId, entityUuid: change.uuid, bindEntity: true, problems: [], notes: [], workflow: null, contentHash: null },
+	};
 }
 
 // ---------------------------------------------------------------- what the approver sees
@@ -928,13 +966,91 @@ export interface ApplyResult {
 	draftId: string;
 	activated: boolean;
 	reason: string;
+	/** With Keep Undo: the record that leads back, and the hash the workflow has after this apply. */
+	undoId?: string;
+	appliedHash?: string;
+}
+
+// ---------------------------------------------------------------- undo records
+
+/** What an undo record says about the change it can take back. */
+export interface UndoInfo {
+	action: DraftInfo['action'];
+	workflowId: string;
+	/** contentHash of the workflow right after the apply; undo refuses once it differs. */
+	appliedHash: string;
+	/** Whether the workflow was active before (deactivate) */
+	wasActive: boolean;
+	entityUuid: string;
+	reason: string;
+	madeAt: string;
+}
+
+const UNDO_LINE = /^rolealpha-undo:(\{.*\})\s*$/;
+
+export function readUndo(wf: Pick<N8nWorkflow, 'nodes'>): UndoInfo | null {
+	const note = (wf.nodes ?? []).find((n) => n.type === STICKY && n.name === UNDO_NOTE);
+	const lines = String(obj(note?.parameters).content ?? '').trimEnd().split(/\r?\n/);
+	const m = UNDO_LINE.exec(lines[lines.length - 1] ?? '');
+	if (!m) return null;
+	try {
+		const u = JSON.parse(m[1]) as Partial<UndoInfo>;
+		if (!u.action || !['create', 'update', 'deactivate'].includes(u.action) || typeof u.workflowId !== 'string' || typeof u.appliedHash !== 'string') return null;
+		return { action: u.action, workflowId: u.workflowId, appliedHash: u.appliedHash, wasActive: u.wasActive === true, entityUuid: String(u.entityUuid ?? ''), reason: String(u.reason ?? ''), madeAt: String(u.madeAt ?? '') };
+	} catch {
+		return null;
+	}
+}
+
+function undoNote(info: UndoInfo): N8nNode {
+	const what = { create: 'removes the workflow again', update: 'puts back the nodes below', deactivate: 'activates the workflow again' }[info.action];
+	return {
+		id: stableId(`undo:${info.workflowId}:${info.madeAt}`),
+		name: UNDO_NOTE,
+		type: STICKY,
+		typeVersion: 1,
+		position: [-480, -640],
+		parameters: {
+			content: ['## roleALPHA undo', `Applied without asking: ${info.reason.replace(/[\r\n]+/g, ' ')}`, `Undo ${what}, only while workflow ${info.workflowId} is unchanged.`, '', `rolealpha-undo:${JSON.stringify(info)}`].join('\n'),
+			height: 220,
+			width: 420,
+			color: 3,
+		},
+	};
+}
+
+/** An inactive workflow that holds what Undo needs: for an update the nodes before it. */
+function undoRecord(info: UndoInfo, name: string, before?: N8nWorkflow | null): N8nWorkflow {
+	const kept = info.action === 'update' && before ? before.nodes.map((n) => (n.type === STICKY && n.name === MARKER_NAME ? { ...n, name: KEPT_MARKER } : n)) : [];
+	return {
+		name: `${UNDO_PREFIX}${name}`.slice(0, 128),
+		nodes: [...kept.filter((n) => n.name !== UNDO_NOTE), undoNote(info)],
+		connections: info.action === 'update' && before ? before.connections : {},
+		settings: (info.action === 'update' ? before?.settings : undefined) ?? { executionOrder: 'v1' },
+	};
+}
+
+async function keepUndo(api: N8nApi, info: UndoInfo, name: string, before?: N8nWorkflow | null): Promise<string> {
+	const created = await api.create(undoRecord(info, name, before));
+	const id = String(created.id ?? '');
+	if (!id) throw new Error('n8n did not return an ID for the undo record; nothing was applied');
+	await api.setTags(id, [UNDO_TAG]);
+	return id;
+}
+
+/** Only the newest record of a workflow can still undo; older ones would fail on the hash anyway. */
+async function dropOlderUndo(api: N8nApi, workflowId: string, keep: string): Promise<void> {
+	for (const old of await api.listWorkflows(UNDO_TAG)) {
+		if (old.id && old.id !== keep && readUndo(old)?.workflowId === workflowId) await api.remove(old.id);
+	}
 }
 
 /**
  * Applies an approved draft. Fail-closed: the draft must still hash to what was approved,
- * and the target must still be the version the draft was made from.
+ * and the target must still be the version the draft was made from. With keepUndo it first
+ * leaves an undo record, so a change applied without asking can be taken back.
  */
-export async function applyDraft(api: N8nApi, draftId: string, approvedHash: string, opts: { activate?: boolean; codeApproved?: boolean } = {}): Promise<ApplyResult> {
+export async function applyDraft(api: N8nApi, draftId: string, approvedHash: string, opts: { activate?: boolean; codeApproved?: boolean; keepUndo?: boolean; now?: Date } = {}): Promise<ApplyResult> {
 	const draft = await api.get(draftId);
 	const { info, hash } = draftHash(draft);
 	if (!approvedHash || approvedHash !== hash || info.contentHash !== hash) {
@@ -944,15 +1060,18 @@ export async function applyDraft(api: N8nApi, draftId: string, approvedHash: str
 	const refuseCode = (before?: N8nWorkflow | null) => {
 		if (!opts.codeApproved && changedCode(draft, before).length > 0) throw new Error('This draft changes Code nodes and was not approved as such; nothing was applied');
 	};
+	const madeAt = (opts.now ?? new Date()).toISOString();
+	const undoBase = { entityUuid: info.entityUuid, reason: info.reason, madeAt };
 
 	if (info.action === 'create') {
 		refuseCode();
 		const nodes = [...withoutMarker(draft.nodes), markerNode(steady([info.entityUuid]))];
 		const name = draft.name.startsWith(DRAFT_PREFIX) ? draft.name.slice(DRAFT_PREFIX.length) : draft.name;
+		const undoId = opts.keepUndo ? await keepUndo(api, { action: 'create', workflowId: draftId, appliedHash: hash, wasActive: false, ...undoBase }, name) : undefined;
 		await api.update(draftId, { ...draft, name, nodes });
 		await api.setTags(draftId, [MANAGED_TAG]);
 		if (opts.activate) await api.activate(draftId);
-		return { applied: true, action: 'create', workflowId: draftId, draftId, activated: opts.activate === true, reason: info.reason };
+		return { applied: true, action: 'create', workflowId: draftId, draftId, activated: opts.activate === true, reason: info.reason, ...(undoId ? { undoId, appliedHash: hash } : {}) };
 	}
 
 	const targetId = info.targetWorkflowId ?? '';
@@ -965,17 +1084,80 @@ export async function applyDraft(api: N8nApi, draftId: string, approvedHash: str
 	}
 	if (info.action === 'update') refuseCode(target);
 	if (info.action === 'deactivate') {
+		const appliedHash = contentHash(target);
+		const undoId = opts.keepUndo && target.active ? await keepUndo(api, { action: 'deactivate', workflowId: targetId, appliedHash, wasActive: true, ...undoBase }, target.name) : undefined;
 		if (target.active) await api.deactivate(targetId);
 		await api.remove(draftId);
-		return { applied: true, action: 'deactivate', workflowId: targetId, draftId, activated: false, reason: info.reason };
+		if (undoId) await dropOlderUndo(api, targetId, undoId);
+		return { applied: true, action: 'deactivate', workflowId: targetId, draftId, activated: false, reason: info.reason, ...(undoId ? { undoId, appliedHash } : {}) };
 	}
 	const entities = [...new Set([...targetBinding.entities, ...(info.bindEntity === false ? [] : [info.entityUuid])])];
 	const marker = target.nodes.find((n) => n.type === STICKY && n.name === MARKER_NAME);
 	const nodes = [...withoutMarker(draft.nodes), markerNode(steady(entities), marker?.position)];
+	const undoId = opts.keepUndo ? await keepUndo(api, { action: 'update', workflowId: targetId, appliedHash: hash, wasActive: target.active === true, ...undoBase }, target.name, target) : undefined;
 	await api.update(targetId, { name: target.name, nodes, connections: draft.connections, settings: target.settings ?? draft.settings });
 	await api.remove(draftId);
+	if (undoId) await dropOlderUndo(api, targetId, undoId);
 	if (opts.activate && !target.active) await api.activate(targetId);
-	return { applied: true, action: 'update', workflowId: targetId, draftId, activated: opts.activate === true && !target.active, reason: info.reason };
+	return { applied: true, action: 'update', workflowId: targetId, draftId, activated: opts.activate === true && !target.active, reason: info.reason, ...(undoId ? { undoId, appliedHash: hash } : {}) };
+}
+
+export interface UndoResult {
+	undone: boolean;
+	action: DraftInfo['action'];
+	workflowId: string;
+	undoId: string;
+	reason: string;
+}
+
+/**
+ * Takes back a change that was applied without asking. Fail-closed: the record must name the
+ * hash of the link, and the workflow must still be exactly what the apply left; otherwise a
+ * person changed it since, and nothing is touched. A record works once.
+ */
+export async function undoChange(api: N8nApi, undoId: string, appliedHash: string): Promise<UndoResult> {
+	const record = await api.get(undoId);
+	const info = readUndo(record);
+	if (!info) throw new Error(`Workflow ${undoId} is no roleALPHA undo record; nothing was changed`);
+	if (!appliedHash || appliedHash !== info.appliedHash) throw new Error('The link does not belong to this undo record; nothing was changed');
+	let wf: N8nWorkflow;
+	try {
+		wf = await api.get(info.workflowId);
+	} catch {
+		throw new Error(`Workflow ${info.workflowId} no longer exists; nothing was changed`);
+	}
+	const binding = readBinding(wf);
+	if (!binding || binding.draft) throw new Error(`Workflow ${info.workflowId} is not a managed workflow; nothing was changed`);
+	if (contentHash(wf) !== info.appliedHash) throw new Error(`Workflow ${info.workflowId} changed after it was applied; take it back by hand`);
+	if (info.action === 'create') {
+		if (wf.active) await api.deactivate(info.workflowId);
+		await api.remove(info.workflowId);
+	} else if (info.action === 'update') {
+		const nodes = record.nodes.filter((n) => n.name !== UNDO_NOTE).map((n) => (n.type === STICKY && n.name === KEPT_MARKER ? { ...n, name: MARKER_NAME } : n));
+		if (!readBinding({ nodes })) throw new Error(`Undo record ${undoId} holds no binding; nothing was changed`);
+		await api.update(info.workflowId, { name: wf.name, nodes, connections: record.connections, settings: record.settings ?? wf.settings });
+	} else if (info.wasActive && !wf.active) {
+		await api.activate(info.workflowId);
+	}
+	await api.remove(undoId);
+	return { undone: true, action: info.action, workflowId: info.workflowId, undoId, reason: info.reason };
+}
+
+/** Removes undo records older than the given hours; their links have expired by then. */
+export async function pruneUndo(api: N8nApi, olderThanHours: number, now: Date = new Date()): Promise<{ removed: string[]; kept: number }> {
+	const limit = now.getTime() - Math.max(1, olderThanHours) * 3600_000;
+	const removed: string[] = [];
+	let kept = 0;
+	for (const wf of await api.listWorkflows(UNDO_TAG)) {
+		const info = readUndo(wf);
+		if (!wf.id || !info) continue;
+		const at = Date.parse(info.madeAt);
+		if (Number.isFinite(at) && at < limit) {
+			await api.remove(wf.id);
+			removed.push(wf.id);
+		} else kept++;
+	}
+	return { removed, kept };
 }
 
 /** Deletes a rejected draft. Refuses anything that is not a draft. */

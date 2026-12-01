@@ -34,6 +34,8 @@ export interface TemplateResult {
 	workflow: { name: string; nodes: unknown[]; connections: unknown } | null;
 	problems: string[];
 	notes: string[];
+	/** Credential types the workflow needs and does not have yet; a person sets them before it runs. */
+	missing: string[];
 }
 
 const DEFAULT_INPUTS = ['agentUuid', 'stepUuid', 'stepCustomId', 'triggerType', 'event', 'organisation'];
@@ -41,6 +43,7 @@ const DEFAULT_INPUTS = ['agentUuid', 'stepUuid', 'stepCustomId', 'triggerType', 
 export function expandTemplate(name: unknown, values: unknown, t: TemplateContext): TemplateResult {
 	const problems: string[] = [];
 	const notes: string[] = [];
+	const missing: string[] = [];
 	const v = (values && typeof values === 'object' ? values : {}) as Record<string, unknown>;
 	if (!TEMPLATES.includes(name as TemplateName)) problems.push(`Unknown template "${String(name)}"; use ${TEMPLATES.join(' or ')}`);
 	if (!t.customId) problems.push('A template needs a step with a custom ID; give the step one in roleALPHA');
@@ -50,7 +53,7 @@ export function expandTemplate(name: unknown, values: unknown, t: TemplateContex
 
 	const cron = String(v.cron ?? '').trim();
 	if (name === 'schedule' && !(CRON.test(cron) && cron.split(/\s+/).every((f) => FIELD.test(f)))) problems.push('The schedule template needs a cron expression with five fields');
-	if (problems.length > 0) return { workflow: null, problems, notes };
+	if (problems.length > 0) return { workflow: null, problems, notes, missing };
 
 	const kind = name as TemplateName;
 	const customId = t.customId as string;
@@ -68,10 +71,16 @@ export function expandTemplate(name: unknown, values: unknown, t: TemplateContex
 					...(t.webhookCredential ? { credentials: { httpHeaderAuth: t.webhookCredential } } : {}),
 				};
 	if (kind === 'event') {
-		if (!t.webhookCredential) notes.push(`Webhook "${triggerName}": set a Header Auth credential before activating; without it the webhook answers nothing`);
+		if (!t.webhookCredential) {
+			notes.push(`Webhook "${triggerName}": set a Header Auth credential before activating; without it the webhook answers nothing`);
+			missing.push('httpHeaderAuth');
+		}
 		notes.push(`The sending system has to call POST /webhook/rolealpha-${slug} with that header; set this up there`);
 	}
-	if (!t.mcpCredential) notes.push('Node "Get step": set the roleALPHA credential before activating');
+	if (!t.mcpCredential) {
+		notes.push('Node "Get step": set the roleALPHA credential before activating');
+		missing.push('mcpOAuth2Api');
+	}
 
 	const given: Record<string, unknown> = {
 		agentUuid: '={{ $json.uuid }}',
@@ -114,5 +123,5 @@ export function expandTemplate(name: unknown, values: unknown, t: TemplateContex
 	];
 	const to = (node: string) => ({ main: [[{ node, type: 'main', index: 0 }]] });
 	const connections = { [triggerName]: to('Get step'), 'Get step': to('Responsible roles'), 'Responsible roles': to('Agents'), Agents: to('Run agent') };
-	return { workflow: { name: `roleALPHA: ${t.stepName || customId} (${customId})`, nodes, connections }, problems, notes };
+	return { workflow: { name: `roleALPHA: ${t.stepName || customId} (${customId})`, nodes, connections }, problems, notes, missing };
 }

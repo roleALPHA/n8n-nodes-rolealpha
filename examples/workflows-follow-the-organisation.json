@@ -11,9 +11,9 @@
         -420
       ],
       "parameters": {
-        "content": "## Workflows follow the organisation\nEvery 15 minutes the builder asks roleALPHA what changed since the last run (`list_changes`, one call instead of reading the whole organisation). It keeps the cursor in this workflow, so it needs no table.\n\n**Propose** decides clear cases by rule, without a model: the builder's own steps, decisions by people, steps that only group others, and steps the scheduler starts by their frequency. For the rest it asks the model, which sees all workflows and the inputs of the runner, and checks the answer. A usable proposal becomes an **inactive draft**, and every person filling the deciding role of the governing step gets an e-mail with what changes and links to approve or reject it (workflow *roleALPHA: Approve workflow drafts*). Drafts that change Code nodes go to the code governing step instead.\n\nIf the model is away the change comes back next run. What cannot be proposed at all is reported to the same people.\n\nSet the values in **Settings**, **Runner Workflow** on *Propose* and the credentials (roleALPHA MCP OAuth2, n8n API, Approval Seal, Anthropic, SMTP). The first run starts now and reports nothing from before.",
+        "content": "## Workflows follow the organisation\nEvery 15 minutes the builder asks roleALPHA what changed since the last run (`list_changes`, one call instead of reading the whole organisation). It keeps the cursor in this workflow, so it needs no table.\n\n**Propose** decides clear cases by rule, without a model: the builder's own steps, decisions by people, steps that only group others, steps the scheduler starts by their frequency, and the deactivation of a workflow whose only step was removed or retired. For the rest it asks the model, which sees all workflows and the inputs of the runner, and checks the answer.\n\n**How far it may go without a click is set in roleALPHA**: a policy `automation:autonomie-3` on a value stream lets deactivations and ready templates of its steps run at once, `automation:autonomie-4` also free model answers. Code and credentials still to be set always wait. Without such a policy every change waits for approval, as before. A change applied by itself leaves an undo record.\n\nOne **digest** per run goes to every person filling the deciding role of the governing step: what was applied (with an undo link) and what waits (with approve and reject links), all handled by *roleALPHA: Approve workflow drafts*. Drafts that change Code nodes go one by one to the code governing step.\n\nIf the model is away the change comes back next run. What cannot be proposed at all is reported to the same people.\n\nSet the values in **Settings**, **Runner Workflow** on *Propose* and the credentials (roleALPHA MCP OAuth2, n8n API, Approval Seal, Anthropic, SMTP). The first run starts now and reports nothing from before.",
         "width": 620,
-        "height": 420
+        "height": 560
       }
     },
     {
@@ -251,7 +251,8 @@
       ],
       "parameters": {
         "operation": "createDraft",
-        "proposal": "={{ $json }}"
+        "proposal": "={{ $json }}",
+        "applyWhenAllowed": true
       },
       "credentials": {
         "n8nApi": {
@@ -267,14 +268,14 @@
       "typeVersion": 1,
       "position": [
         1560,
-        0
+        -220
       ],
       "parameters": {
         "resource": "responsibility",
         "operation": "getDecider",
         "endpointUrl": "={{ $('Settings').first().json.endpointUrl }}",
         "organisation": "={{ $('Settings').first().json.organisation }}",
-        "step": "={{ $('Create draft').item.json.codeChanged ? $('Settings').first().json.codeGoverningStep : $('Settings').first().json.governingStep }}",
+        "step": "={{ $('Settings').first().json.codeGoverningStep }}",
         "responsibilityOptions": {}
       },
       "credentials": {
@@ -291,7 +292,7 @@
       "typeVersion": 1,
       "position": [
         1780,
-        0
+        -220
       ],
       "parameters": {
         "fieldToSplitOut": "roles",
@@ -305,7 +306,7 @@
       "typeVersion": 1,
       "position": [
         2000,
-        0
+        -220
       ],
       "parameters": {
         "fieldToSplitOut": "holders.persons",
@@ -319,7 +320,7 @@
       "typeVersion": 1,
       "position": [
         2220,
-        0
+        -220
       ],
       "parameters": {
         "operation": "issueTokens",
@@ -342,13 +343,13 @@
       "typeVersion": 2.1,
       "position": [
         2440,
-        0
+        -220
       ],
       "parameters": {
         "operation": "send",
         "fromEmail": "={{ $('Settings').first().json.mailFrom }}",
         "toEmail": "={{ $json.email }}",
-        "subject": "=Workflow change to approve{{ $('Create draft').item.json.codeChanged ? ' (with code)' : '' }}: {{ $('Create draft').item.json.draftName }}",
+        "subject": "=Workflow change with code to approve: {{ $('Create draft').item.json.draftName }}",
         "emailFormat": "html",
         "html": "=<p>{{ $('Create draft').item.json.entityName }} was {{ $('Create draft').item.json.change }} in roleALPHA. The model proposes to <b>{{ $('Create draft').item.json.action }}</b> a workflow:</p><blockquote>{{ $('Create draft').item.json.reason }}</blockquote>{{ $('Create draft').item.json.notes.length ? '<p>Before approving: ' + $('Create draft').item.json.notes.join('; ') + '</p>' : '' }}{{ $('Create draft').item.json.reviewHtml }}<p><a href=\"{{ $('Settings').first().json.n8nUrl }}/workflow/{{ $('Create draft').item.json.draftId }}\">Look at the draft</a></p><p><a href=\"{{ $('Settings').first().json.approvalUrl }}?token={{ $json.approveToken }}\">Approve</a> · <a href=\"{{ $('Settings').first().json.approvalUrl }}?token={{ $json.rejectToken }}\">Reject</a></p><p>The links are for you alone and work once, until {{ DateTime.fromISO($json.tokenExpiresAt).toFormat('yyyy-MM-dd HH:mm') }}. You get this because you fill {{ $('Deciding roles').item.json.name }}.</p>",
         "options": {
@@ -474,6 +475,179 @@
           "appendAttribution": false
         }
       }
+    },
+    {
+      "id": "61e378fe-67b8-517a-88c4-4093284f5d19",
+      "name": "Code?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1560,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bdb2bd40-85d7-5e11-89a8-763e4674f2e9",
+              "leftValue": "={{ $json.codeChanged }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "63a3f78f-c23c-58ba-876d-78e26096b7db",
+      "name": "Collect",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        120
+      ],
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "drafts",
+        "options": {}
+      }
+    },
+    {
+      "id": "ec8ac2e5-1d9e-5269-8e31-126c85982e3f",
+      "name": "Who gets the digest",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlpha",
+      "typeVersion": 1,
+      "position": [
+        2000,
+        120
+      ],
+      "parameters": {
+        "resource": "responsibility",
+        "operation": "getDecider",
+        "endpointUrl": "={{ $('Settings').first().json.endpointUrl }}",
+        "organisation": "={{ $('Settings').first().json.organisation }}",
+        "step": "={{ $('Settings').first().json.governingStep }}",
+        "responsibilityOptions": {}
+      },
+      "credentials": {
+        "mcpOAuth2Api": {
+          "id": "",
+          "name": "roleALPHA MCP"
+        }
+      }
+    },
+    {
+      "id": "a189a8ea-213d-58bc-84b7-303cc703244a",
+      "name": "Digest roles",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2220,
+        120
+      ],
+      "parameters": {
+        "fieldToSplitOut": "roles",
+        "options": {}
+      }
+    },
+    {
+      "id": "c6cca531-cc7e-516e-8923-aef2fc717fa9",
+      "name": "Digest persons",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        2440,
+        120
+      ],
+      "parameters": {
+        "fieldToSplitOut": "holders.persons",
+        "options": {}
+      }
+    },
+    {
+      "id": "74f232f9-7802-5842-8552-96ef06934e40",
+      "name": "Digest",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlphaWorkflowBuilder",
+      "typeVersion": 1,
+      "position": [
+        2660,
+        120
+      ],
+      "parameters": {
+        "operation": "buildDigest",
+        "entries": "={{ $('Collect').first().json.drafts }}",
+        "digestApprover": "={{ $json.email }}",
+        "approvalUrl": "={{ $('Settings').first().json.approvalUrl }}",
+        "n8nUrl": "={{ $('Settings').first().json.n8nUrl }}",
+        "validHours": 168
+      },
+      "credentials": {
+        "approvalSealApi": {
+          "id": "",
+          "name": "Approval Seal"
+        }
+      }
+    },
+    {
+      "id": "49a27dd0-c447-52d6-845c-10bbdef2f298",
+      "name": "Send digest",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2880,
+        120
+      ],
+      "parameters": {
+        "operation": "send",
+        "fromEmail": "={{ $('Settings').first().json.mailFrom }}",
+        "toEmail": "={{ $json.approver }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}<p>You get this because you fill {{ $('Digest roles').item.json.name }}.</p>",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "id": "",
+          "name": "SMTP"
+        }
+      }
+    },
+    {
+      "id": "94911049-cde7-5269-8cff-fb63a123727f",
+      "name": "Prune undo records",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlphaWorkflowBuilder",
+      "typeVersion": 1,
+      "position": [
+        440,
+        220
+      ],
+      "parameters": {
+        "operation": "pruneUndo",
+        "olderThanHours": 336
+      },
+      "executeOnce": true,
+      "credentials": {
+        "n8nApi": {
+          "id": "",
+          "name": "n8n API"
+        }
+      }
     }
   ],
   "connections": {
@@ -493,6 +667,11 @@
         [
           {
             "node": "Detect changes",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prune undo records",
             "type": "main",
             "index": 0
           }
@@ -563,7 +742,7 @@
       "main": [
         [
           {
-            "node": "Who decides",
+            "node": "Code?",
             "type": "main",
             "index": 0
           }
@@ -652,6 +831,79 @@
         [
           {
             "node": "Tell about problem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code?": {
+      "main": [
+        [
+          {
+            "node": "Who decides",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Collect",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect": {
+      "main": [
+        [
+          {
+            "node": "Who gets the digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Who gets the digest": {
+      "main": [
+        [
+          {
+            "node": "Digest roles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Digest roles": {
+      "main": [
+        [
+          {
+            "node": "Digest persons",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Digest persons": {
+      "main": [
+        [
+          {
+            "node": "Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Digest": {
+      "main": [
+        [
+          {
+            "node": "Send digest",
             "type": "main",
             "index": 0
           }

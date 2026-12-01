@@ -48,6 +48,8 @@ next run follows. You don't edit code and you don't republish anything.
 - **Workflows that follow the organisation.** When a step is created or changed in roleALPHA,
   or an entity a workflow is bound to changes or is removed, a model proposes what that means for the n8n workflows. The
   proposal becomes an inactive draft, and only a person filling the deciding role can apply it.
+  How far it may go without a click is set in roleALPHA too: an autonomy policy on a value stream
+  lets low-risk changes run at once, with an undo link in one digest mail per run.
 - **Memory that belongs to the role.** What an agent learns is kept for its role, without
   approval. Give the role to another agent and the memory goes with it. Who decides and who
   fills a role is never kept: it is read from roleALPHA on every run.
@@ -169,16 +171,20 @@ Builder** closes that gap without letting a model change production on its own.
 Scheduler (every 15 min)
  └ Workflow Builder: Detect Changes          list_changes since the last run: new / changed
    │                                         steps, changed / removed bound entities
-   └ per change: Workflow Builder: Propose    rule first, else ← chat model; checks the answer
-                    ├ Create Draft            inactive, tagged rolealpha-draft, with what changes
-                    │ └ roleALPHA: Get Decider (governing step; for Code nodes the code step)
-                    │   └ per person: Issue Approval Tokens → e-mail with approve / reject link
+   └ per change: Workflow Builder: Propose    rule first, else ← chat model; checks the answer;
+                    │                         risk class + autonomy level from roleALPHA
+                    ├ Create Draft            inactive, tagged rolealpha-draft, with what changes;
+                    │ │                       applied at once (with undo record) where the level allows
+                    │ ├ code → roleALPHA: Get Decider (code step) → per person: approval e-mail
+                    │ └ rest → all of the run → Get Decider (governing step)
+                    │          └ per person: Build Digest → one e-mail: applied (undo) + to approve
                     └ nothing usable → e-mail to the same people; model away → again next run
 
-Approval link (GET)  → Verify Approval Token → page with a confirm button
+Link (GET)  → Verify Approval Token → page with a confirm button
 Confirm button (POST)
- └ Verify Approval Token → Read Draft → roleALPHA: Check Approver (that step, fail-closed)
+ └ Verify Approval Token → (draft: Read Draft) → roleALPHA: Check Approver (that step, fail-closed)
    ├ approve → Workflow Builder: Apply Draft   only with the hash in the token
+   ├ undo    → Workflow Builder: Undo          only while the workflow is as applied
    └ reject  → Workflow Builder: Discard Draft
 ```
 
@@ -213,6 +219,10 @@ for again next run. A failed read of the feed fails the run and keeps the old cu
 | `grouping` | The process only groups other steps; they get their own proposals. |
 | `scheduled` | The step has a frequency and the generic scheduler starts it (**Scheduler Covers Frequency**, on by default; switch it off without such a scheduler). |
 | `retired` | The step is archived or retired. |
+
+Two more rules decide a deactivation without a model: `removed` and `retired` when the step is
+gone or retired and **exactly one** active workflow exists for nothing but that step. Anything
+less clear (a workflow shared with other entities, several workflows) still goes to the model.
 
 **For the rest it asks the model**, and gives it the change, the entity as roleALPHA shows it now
 (a step with its roles, never persons), the managed workflows, which of them the change
@@ -315,7 +325,10 @@ once by hand. No data table is needed; *Detect Changes* keeps its cursor in the 
    second workflow also set `governingStep` and `codeGoverningStep`.
 5. **Set up the governing step in roleALPHA**, as described in the next section. Without it
    nobody may approve, and every draft stays a draft.
-6. **Activate** *Approve workflow drafts* first, then *Workflows follow the organisation*. The
+6. **Optional: set an autonomy level** for a value stream in roleALPHA (see
+   [How far it goes without a click](#how-far-it-goes-without-a-click)). Without it every change
+   waits for approval.
+7. **Activate** *Approve workflow drafts* first, then *Workflows follow the organisation*. The
    first run starts now and only checks that the bound entities still exist; changes are
    reported from the second run on. The cursor is kept only by runs of the active workflow:
    a manual test run starts afresh each time.
@@ -352,6 +365,56 @@ Changing who approves later needs no change in n8n: give the role to someone els
 `DECIDES_ON` at another role. The next mail goes to the new holders, and links of someone who
 no longer fills the role do nothing. A person who fills two deciding roles of the step gets
 one mail per role.
+
+### How far it goes without a click
+
+Every approval is work, and most changes are not risky: deactivating the workflow of a retired
+step, or a ready template for a new step. So how far the builder may go on its own is set in
+roleALPHA, per value stream, by the people who own it, and it follows the model like everything
+else.
+
+**The autonomy level.** Create a policy with the custom ID `automation:autonomie-3` (or `-4`) and
+draw `APPLIES_TO` from it to a process: a value chain, a value stream or a single step. It holds
+for everything below it along `HAS_SUBPROCESS`; the nearest policy wins, and of two at the same
+distance the lower level. A policy in status draft, retired or archived does not count. Without
+such a policy, or when roleALPHA cannot be read, nothing is applied without asking: the builder
+behaves exactly as before. The levels are the company's autonomy levels for AI:
+
+| Level | Meaning | What runs without a click |
+|---|---|---|
+| 1, 2 | Assistance, preparation: a person decides | nothing |
+| 3 | Limited execution: clearly defined actions, a person watches | `narrowing` (deactivations) and `template` (a ready schedule or event workflow) |
+| 4 | Extensive: acts within set limits | also `model` (a free model answer) |
+
+`code` (new or changed Code nodes) and `new_credential` (a credential that still has to be set)
+always wait for approval. A change that touches a workflow bound to several entities takes the
+lowest level of them; a removed entity no longer counts. **Autonomy Policy Prefix** on *Propose*
+changes the prefix; empty switches it off.
+
+**Propose** returns `risk`, `autonomy` (`level`, `policy`, `appliesTo`, `reason`) and `autoApply`
+with `autoReason`. Two limits hold per run: if anything in the run could not be read, nothing is
+applied by itself; and at most **Max Changes Applied by Themselves** (default 3) are, the rest
+waits for approval.
+
+**Create Draft** with **Apply When Allowed** applies a draft with `autoApply` at once and activates
+a new workflow. It decides the class again from the draft itself, so an edited proposal gains
+nothing. Before it changes anything it leaves an **undo record**: an inactive workflow tagged
+`rolealpha-undo`, which for an update holds the nodes before. It returns `applied`, `workflowId`,
+`undoId` and `appliedHash`, or `applyError`, and the draft then waits for approval as usual.
+
+**Undo** puts back what was there before (removes a created workflow, restores the nodes of an
+update, activates a deactivated workflow), only while the workflow still has `appliedHash`. If
+a person changed it since, Undo refuses and changes nothing. A record works once; only the newest
+record of a workflow is kept, and **Prune Undo Records** removes those older than 14 days.
+
+**One mail per run.** **Build Digest** turns the drafts of a run into one mail per person who
+decides: what was applied without asking, each with an **undo link**, and what waits, each with
+**approve** and **reject** links. All links are signed one-time tokens for that person, handled by
+the approval workflow; whether the person may decide is checked when they confirm, also for undo.
+Drafts that change Code nodes still go one by one to the code governing step.
+
+After an undo, the next change of the same step is proposed again, and at the same level applied
+again. If a change should not run by itself, lower the level in roleALPHA or fix the step.
 
 ### The builder's own steps
 
@@ -587,13 +650,16 @@ Select Pages again with all of them.
 |---|---|---|
 | Detect Changes | Reads `list_changes` from the cursor kept in the workflow (or the **Cursor** option). Returns `changes` (`created`, `changed`, `removed`, each with `relationships` and the bound `workflows`), `cursor`, `hasMore`, `started`, `checked`, `unreadable` and `skipped`. | MCP OAuth2, n8n API |
 | List Workflows | The managed workflows with their bound entities and the credentials they use. | n8n API |
-| Propose | Needs a chat model on its **Model** input. Returns `ok`, `action` (`create`, `update`, `deactivate`, `none`), `reason`, `workflow`, `contentHash`, `problems`, `notes`, `decidedBy` (`rule`, `model`, `failed`), and where they apply `rule`, `template`, `code` and `retry`. | MCP OAuth2, n8n API |
-| Create Draft | Stores a proposal with `ok = true` as an inactive draft and replaces an older draft of the same entity. Returns `draftId`, `contentHash`, `diff`, `codeChanged`, `codeNodes`, `reviewHtml` and `replacedDrafts`. | n8n API |
+| Propose | Needs a chat model on its **Model** input. Returns `ok`, `action` (`create`, `update`, `deactivate`, `none`), `reason`, `workflow`, `contentHash`, `problems`, `notes`, `decidedBy` (`rule`, `model`, `failed`), `risk`, `autonomy`, `autoApply`, `autoReason`, and where they apply `rule`, `template`, `code`, `missingCredentials` and `retry`. | MCP OAuth2, n8n API |
+| Create Draft | Stores a proposal with `ok = true` as an inactive draft and replaces an older draft of the same entity. With **Apply When Allowed** it applies a draft with `autoApply` at once and leaves an undo record. Returns `draftId`, `contentHash`, `diff`, `codeChanged`, `codeNodes`, `reviewHtml`, `replacedDrafts`, `applied`, and when applied `workflowId`, `undoId`, `appliedHash`, `activated`, else `applyError`. | n8n API |
 | Read Draft | What a draft changes against its target: `action`, `contentHash`, `diff`, `codeChanged` and `codeNodes`. | n8n API |
 | Apply Draft | Applies a draft given the approved hash. Optionally activates a new workflow. Refuses changed Code nodes without **Code Approved**. | n8n API |
 | Discard Draft | Deletes a draft; refuses any workflow that is not a draft. | n8n API |
 | Issue Approval Tokens | `approveToken` and `rejectToken` for one person, bound to `draftId` and `contentHash`, plus `tokenExpiresAt`. Keeps the input fields. | Approval Seal API |
-| Verify Approval Token | Returns `draftId`, `contentHash`, `approver`, `decision` and `expiresAt` of a valid token; fails on a changed, foreign or expired one. | Approval Seal API |
+| Verify Approval Token | Returns `draftId`, `contentHash`, `approver`, `decision` (`approve`, `reject`, `undo`) and `expiresAt` of a valid token, and `undoId` for an undo token; fails on a changed, foreign or expired one. | Approval Seal API |
+| Build Digest | One mail for one person from the drafts of a run (**Changes**, e.g. from an Aggregate node): `subject`, `html`, `applied`, `waiting`, `expiresAt`. | Approval Seal API |
+| Undo | Takes back a change applied without asking, given `undoId` and `appliedHash` of a verified undo token. Refuses once the workflow changed. | n8n API |
+| Prune Undo Records | Removes undo records older than **Older Than (Hours)** (default 336). | n8n API |
 
 ### Approval Seal (`approvalSeal`)
 
@@ -669,10 +735,12 @@ record_keys, event, run_id, attempts, progress, at`.
 - The prompt marks trigger payloads as data. Guardrails take precedence over event content.
 - Keep `requireActive` and `requireGuardrails` on in production.
 - Settings are clamped to fixed bounds.
-- The Workflow Builder never activates or changes a workflow by itself. A proposal is an
-  inactive draft; Apply needs the hash that was sent to the approver and a target that did not
-  change since. The approval link is a signed one-time token for one person and one decision;
-  Check Approver decides at use whether that person may still decide.
+- The Workflow Builder changes a workflow by itself only where an autonomy policy in roleALPHA
+  allows the class of the change, never code and never a credential still to be set, and then
+  leaves an undo record first. Everything else is an inactive draft; Apply needs the hash that
+  was sent to the approver and a target that did not change since. Approval and undo links are
+  signed one-time tokens for one person and one decision; Check Approver decides at use whether
+  that person may still decide.
 - Duplicate runs are blocked by leases, and wake-ups are claimed before they fire.
 - Memory belongs to roles the agent fills in the run; secrets are never kept, and what else is
   never kept each company sets itself. Remembered facts reach the prompt as data, with limits.

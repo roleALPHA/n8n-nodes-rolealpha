@@ -21,21 +21,26 @@ import {
 	MANAGED_TAG,
 	N8nApi,
 	parseAnswer,
+	pruneUndo,
 	readBinding,
 	reviewHtml,
+	ruleDeactivation,
 	summarizeOthers,
 	summarizeWorkflows,
 	triage,
+	undoChange,
 	type N8nWorkflow,
 	type PlanCheck,
 	type PlanContext,
 } from '../../lib/workflows';
 import { issueToken, verifyToken } from '../../lib/approvalToken';
+import { AUTONOMY_PREFIX, autonomyEntities, autonomyForAll, classifyRisk, decideAuto, DEFAULT_MAX_AUTO_PER_PASS, limitPass, type Autonomy, type AutonomyLevel } from '../../lib/autonomy';
+import { buildDigest, type DigestEntry } from '../../lib/digest';
 
 const show = (operation: string[]) => ({ show: { operation } });
 const MCP_OPS = ['detectChanges', 'propose'];
-const N8N_OPS = ['detectChanges', 'listWorkflows', 'propose', 'createDraft', 'readDraft', 'applyDraft', 'discardDraft'];
-const TOKEN_OPS = ['issueTokens', 'verifyToken'];
+const N8N_OPS = ['detectChanges', 'listWorkflows', 'propose', 'createDraft', 'readDraft', 'applyDraft', 'discardDraft', 'undo', 'pruneUndo'];
+const TOKEN_OPS = ['issueTokens', 'verifyToken', 'buildDigest'];
 
 const properties: INodeProperties[] = [
 	{
@@ -53,6 +58,9 @@ const properties: INodeProperties[] = [
 			{ name: 'Discard Draft', value: 'discardDraft', action: 'Discard a rejected draft', description: 'Deletes a draft; refuses anything that is not a draft' },
 			{ name: 'Issue Approval Tokens', value: 'issueTokens', action: 'Issue approve and reject links for one person', description: 'Signed one-time tokens bound to the draft, its hash, the person and the decision' },
 			{ name: 'Verify Approval Token', value: 'verifyToken', action: 'Verify the token of an approval link', description: 'Returns draft, hash, person and decision of a valid token; refuses changed or expired ones' },
+			{ name: 'Build Digest', value: 'buildDigest', action: 'Build one mail for all changes of a run', description: 'What was applied without asking, with undo links, and what waits for approval, with approve and reject links, for one person' },
+			{ name: 'Undo', value: 'undo', action: 'Take back a change applied without asking', description: 'Restores the state before from the undo record; refuses once the workflow changed since' },
+			{ name: 'Prune Undo Records', value: 'pruneUndo', action: 'Remove old undo records', description: 'For a scheduler: removes undo records whose links have expired' },
 		],
 		default: 'detectChanges',
 	},
@@ -178,6 +186,21 @@ const properties: INodeProperties[] = [
 		displayOptions: show(['propose']),
 		options: [
 			{
+				displayName: 'Autonomy Policy Prefix',
+				name: 'autonomyPrefix',
+				type: 'string',
+				default: AUTONOMY_PREFIX,
+				description: 'Custom ID prefix of the policies that set the autonomy level of a value stream in roleALPHA (prefix + 1 to 4). Empty: nothing is ever applied without asking.',
+			},
+			{
+				displayName: 'Max Changes Applied by Themselves',
+				name: 'maxAutoChanges',
+				type: 'number',
+				default: DEFAULT_MAX_AUTO_PER_PASS,
+				typeOptions: { minValue: 0, maxValue: 20 },
+				description: 'Per run of this node. Further changes that would be allowed wait for approval.',
+			},
+			{
 				displayName: 'Allow Code Nodes',
 				name: 'allowCode',
 				type: 'boolean',
@@ -220,6 +243,14 @@ const properties: INodeProperties[] = [
 		displayOptions: show(['createDraft']),
 	},
 	{
+		displayName: 'Apply When Allowed',
+		name: 'applyWhenAllowed',
+		type: 'boolean',
+		default: false,
+		description: 'Whether to apply the draft at once when the autonomy level in roleALPHA allows its class (autoApply from Propose). It leaves an undo record. Code and credentials still to be set always wait for approval.',
+		displayOptions: show(['createDraft']),
+	},
+	{
 		displayName: 'Draft ID',
 		name: 'draftId',
 		type: 'string',
@@ -247,12 +278,77 @@ const properties: INodeProperties[] = [
 		displayOptions: show(['issueTokens']),
 	},
 	{
+		displayName: 'Changes',
+		name: 'entries',
+		type: 'json',
+		default: '={{ $json.drafts }}',
+		required: true,
+		description: 'The outputs of Create Draft of this run, as a list (e.g. from an Aggregate node)',
+		displayOptions: show(['buildDigest']),
+	},
+	{
+		displayName: 'Approver',
+		name: 'digestApprover',
+		type: 'string',
+		default: '={{ $json.email }}',
+		required: true,
+		placeholder: 'name@example.com',
+		description: 'The person the mail and its links are for. Whether they may decide is checked again when they use a link.',
+		displayOptions: show(['buildDigest']),
+	},
+	{
+		displayName: 'Approval URL',
+		name: 'approvalUrl',
+		type: 'string',
+		default: '',
+		required: true,
+		placeholder: 'https://n8n.example.com/webhook/rolealpha-workflow-approval',
+		description: 'The webhook of the approval workflow; the links add ?token=…',
+		displayOptions: show(['buildDigest']),
+	},
+	{
+		displayName: 'n8n URL',
+		name: 'n8nUrl',
+		type: 'string',
+		default: '',
+		placeholder: 'https://n8n.example.com',
+		description: 'Optional: adds a link to each workflow and draft',
+		displayOptions: show(['buildDigest']),
+	},
+	{
 		displayName: 'Valid For (Hours)',
 		name: 'validHours',
 		type: 'number',
 		typeOptions: { minValue: 1, maxValue: 720 },
 		default: 168,
-		displayOptions: show(['issueTokens']),
+		displayOptions: show(['issueTokens', 'buildDigest']),
+	},
+	{
+		displayName: 'Undo ID',
+		name: 'undoId',
+		type: 'string',
+		default: '',
+		required: true,
+		description: 'The undo record, e.g. the undoId of a verified undo token',
+		displayOptions: show(['undo']),
+	},
+	{
+		displayName: 'Applied Hash',
+		name: 'appliedHash',
+		type: 'string',
+		default: '',
+		required: true,
+		description: 'The hash the workflow got at apply: the contentHash of a verified undo token',
+		displayOptions: show(['undo']),
+	},
+	{
+		displayName: 'Older Than (Hours)',
+		name: 'olderThanHours',
+		type: 'number',
+		typeOptions: { minValue: 1, maxValue: 8760 },
+		default: 336,
+		description: 'Undo records older than this are removed; keep it above the validity of the undo links',
+		displayOptions: show(['pruneUndo']),
 	},
 	{
 		displayName: 'Token',
@@ -435,6 +531,11 @@ export class RoleAlphaWorkflowBuilder implements INodeType {
 			return [[{ json: { ...json, changes, retried: changes.length - res.changes.length, bound: workflows.filter((w) => !w.isDraft).length } as unknown as IDataObject }]];
 		}
 
+		if (operation === 'pruneUndo') {
+			const res = await pruneUndo(api!, Number(this.getNodeParameter('olderThanHours', 0, 336)) || 336);
+			return [[{ json: res as unknown as IDataObject }]];
+		}
+
 		if (operation === 'listWorkflows') {
 			const { workflows, credentials } = summarizeWorkflows(await api!.listWorkflows(MANAGED_TAG));
 			return [[{ json: { workflows, credentials, count: workflows.length } as unknown as IDataObject }]];
@@ -500,10 +601,28 @@ export class RoleAlphaWorkflowBuilder implements INodeType {
 							allowCode: options.allowCode === true,
 							envBlocked: process.env.N8N_BLOCK_ENV_ACCESS_IN_NODE !== 'false',
 						};
+						const prefix = String(options.autonomyPrefix ?? AUTONOMY_PREFIX).trim();
+						const workflows = managed.workflows;
+						// The risk of the proposal and the autonomy level roleALPHA sets for what it touches.
+						const assess = async (plan: PlanCheck) => {
+							const risk = classifyRisk(plan);
+							if (risk === null) return { risk: null, autonomy: null, autoApply: false, autoReason: 'Nothing to apply' };
+							const autonomy: Autonomy =
+								prefix === ''
+									? { level: null, policy: null, appliesTo: null, reason: 'No autonomy policy prefix is set; every change waits for approval' }
+									: await autonomyForAll(getGraph(i), autonomyEntities(plan, change, workflows), { prefix });
+							return { risk, autonomy, ...decideAuto(risk, autonomy) };
+						};
 						const decided = triage(ctx, { ownPrefixes, schedulerCoversFrequency: options.schedulerCoversFrequency !== false });
 						if (decided) {
 							setRetry(change.uuid, null);
-							out.push({ json: { ...decidedPlan(change, decided.reason), change, attempts: 0, decidedBy: 'rule', rule: decided.rule } as unknown as IDataObject, pairedItem: { item: i } });
+							out.push({ json: { ...decidedPlan(change, decided.reason), change, attempts: 0, decidedBy: 'rule', rule: decided.rule, risk: null, autoApply: false, autoReason: 'Nothing to apply' } as unknown as IDataObject, pairedItem: { item: i } });
+							continue;
+						}
+						const ruled = ruleDeactivation(ctx);
+						if (ruled) {
+							setRetry(change.uuid, null);
+							out.push({ json: { ...ruled.plan, change, attempts: 0, decidedBy: 'rule', rule: ruled.rule, ...(await assess(ruled.plan)) } as unknown as IDataObject, pairedItem: { item: i } });
 							continue;
 						}
 						const input = buildPlanInput(ctx);
@@ -530,7 +649,7 @@ export class RoleAlphaWorkflowBuilder implements INodeType {
 							messages.push(['ai', text], ['human', `Your answer failed the check:\n- ${check.problems.join('\n- ')}\nAnswer again with the complete JSON object.`]);
 						}
 						setRetry(change.uuid, null);
-						out.push({ json: { ...(check as PlanCheck), change, attempts: n, decidedBy: 'model' } as unknown as IDataObject, pairedItem: { item: i } });
+						out.push({ json: { ...(check as PlanCheck), change, attempts: n, decidedBy: 'model', ...(await assess(check as PlanCheck)) } as unknown as IDataObject, pairedItem: { item: i } });
 					} catch (error) {
 						// The model or roleALPHA was away. The cursor has moved on, so the change is kept to try again.
 						const tries = (retryStore.proposeRetry?.[change.uuid]?.tries ?? 0) + 1;
@@ -564,8 +683,33 @@ export class RoleAlphaWorkflowBuilder implements INodeType {
 					}
 					const diff = p.action === 'deactivate' ? [`Deactivates workflow "${target?.name ?? p.targetWorkflowId}"`] : diffWorkflows(target, draft);
 					const code = changedCode(draft, target);
+					const q = p as PlanCheck & { autoApply?: unknown; risk?: unknown; autoReason?: unknown; autonomy?: { level?: unknown; reason?: unknown } | null };
+					let outcome: IDataObject = { autoApply: q.autoApply === true, risk: typeof q.risk === 'string' ? q.risk : null, autoReason: String(q.autoReason ?? ''), applied: false };
+					if (q.autoApply === true && this.getNodeParameter('applyWhenAllowed', i, false) === true) {
+						// Decided again from the draft itself: what Propose said is not taken on trust.
+						const level = [1, 2, 3, 4].includes(Number(q.autonomy?.level)) ? (Number(q.autonomy?.level) as AutonomyLevel) : null;
+						const risk = classifyRisk({ ok: p.ok, action: p.action, template: p.template, code: code.map((c) => ({ node: c.node, tests: 0 })), missingCredentials: p.missingCredentials });
+						const again = decideAuto(risk, { level, reason: String(q.autonomy?.reason ?? '') });
+						if (!again.autoApply) outcome = { ...outcome, applyError: again.autoReason };
+						else {
+							try {
+								const res = await applyDraft(api!, draftId, hash, { keepUndo: true });
+								outcome = { ...outcome, applied: true, workflowId: res.workflowId, undoId: res.undoId ?? null, appliedHash: res.appliedHash ?? null, activated: false };
+								if (res.action === 'create') {
+									try {
+										await api!.activate(res.workflowId);
+										outcome.activated = true;
+									} catch (error) {
+										outcome.activateError = `Applied, but n8n did not activate it: ${(error as Error).message}`;
+									}
+								}
+							} catch (error) {
+								outcome = { ...outcome, applyError: (error as Error).message };
+							}
+						}
+					}
 					out.push({
-						json: { draftId, draftName: draft.name, action: p.action, targetWorkflowId: p.targetWorkflowId, entityUuid: p.entityUuid, entityName: change.name, change: change.change, reason: p.reason, notes: p.notes ?? [], contentHash: hash, diff, codeChanged: code.length > 0, codeNodes: code.map((c) => c.node), reviewHtml: reviewHtml(diff, code), replacedDrafts: replaced },
+						json: { draftId, draftName: draft.name, action: p.action, targetWorkflowId: p.targetWorkflowId, entityUuid: p.entityUuid, entityName: change.name, change: change.change, reason: p.reason, notes: p.notes ?? [], contentHash: hash, diff, codeChanged: code.length > 0, codeNodes: code.map((c) => c.node), reviewHtml: reviewHtml(diff, code), replacedDrafts: replaced, ...outcome },
 						pairedItem: { item: i },
 					});
 					continue;
@@ -587,6 +731,26 @@ export class RoleAlphaWorkflowBuilder implements INodeType {
 				if (operation === 'applyDraft') {
 					const res = await applyDraft(api!, String(this.getNodeParameter('draftId', i)).trim(), String(this.getNodeParameter('approvedHash', i)).trim(), { activate: this.getNodeParameter('activate', i, false) === true, codeApproved: this.getNodeParameter('codeApproved', i, false) === true });
 					out.push({ json: res as unknown as IDataObject, pairedItem: { item: i } });
+					continue;
+				}
+
+				if (operation === 'undo') {
+					const res = await undoChange(api!, String(this.getNodeParameter('undoId', i)).trim(), String(this.getNodeParameter('appliedHash', i)).trim());
+					out.push({ json: res as unknown as IDataObject, pairedItem: { item: i } });
+					continue;
+				}
+
+				if (operation === 'buildDigest') {
+					const raw = parseJsonParam(this, 'entries', i);
+					const entries = (Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : []) as DigestEntry[];
+					const digest = buildDigest(entries, {
+						approver: String(this.getNodeParameter('digestApprover', i)),
+						approvalUrl: String(this.getNodeParameter('approvalUrl', i)),
+						n8nUrl: String(this.getNodeParameter('n8nUrl', i, '') ?? ''),
+						sealKey,
+						validHours: this.getNodeParameter('validHours', i, 168) as number,
+					});
+					out.push({ json: { ...items[i].json, ...digest } as IDataObject, pairedItem: { item: i } });
 					continue;
 				}
 
@@ -612,7 +776,7 @@ export class RoleAlphaWorkflowBuilder implements INodeType {
 					const check = verifyToken(sealKey, this.getNodeParameter('token', i, ''));
 					if (!check.valid || !check.claims) throw new NodeOperationError(this.getNode(), `Approval link not valid: ${check.reason}`, { itemIndex: i });
 					const { draftId, contentHash, approver, decision, exp } = check.claims;
-					out.push({ json: { draftId, contentHash, approver, decision, expiresAt: new Date(exp * 1000).toISOString() }, pairedItem: { item: i } });
+					out.push({ json: { draftId, contentHash, approver, decision, expiresAt: new Date(exp * 1000).toISOString(), ...(decision === 'undo' ? { undoId: draftId } : {}) }, pairedItem: { item: i } });
 					continue;
 				}
 
@@ -625,6 +789,13 @@ export class RoleAlphaWorkflowBuilder implements INodeType {
 				if (error instanceof NodeOperationError) throw error;
 				throw new NodeOperationError(this.getNode(), error as Error, { itemIndex: i });
 			}
+		}
+		if (operation === 'propose') {
+			// Known only now that every proposal of the run is in: the limits of the pass.
+			const options = this.getNodeParameter('proposeOptions', 0, {}) as IDataObject;
+			const max = typeof options.maxAutoChanges === 'number' ? options.maxAutoChanges : DEFAULT_MAX_AUTO_PER_PASS;
+			const limited = limitPass(out.map((o) => o.json as unknown as Parameters<typeof limitPass>[0][number]), max);
+			return [out.map((o, k) => ({ ...o, json: limited[k] as unknown as IDataObject }))];
 		}
 		return [out];
 	}

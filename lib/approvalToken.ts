@@ -8,13 +8,17 @@
  * expires. It can be used once: applying or discarding removes the draft, and a second
  * use finds no draft any more. Whether the person may still decide is checked at use,
  * not when the token is issued.
+ *
+ * An undo token works the same way for a change applied without asking: draftId names the
+ * undo record and contentHash the hash the workflow got at apply.
  */
 
 import { createHmac, timingSafeEqual } from 'crypto';
 import { canonicalJson } from './seal';
 import { normalizeEmail } from './graph';
 
-export type Decision = 'approve' | 'reject';
+export type Decision = 'approve' | 'reject' | 'undo';
+const DECISIONS: Decision[] = ['approve', 'reject', 'undo'];
 
 export interface TokenClaims {
 	draftId: string;
@@ -58,7 +62,7 @@ export function issueToken(
 	if (!draftId) throw new Error('A token needs the draft ID');
 	if (!contentHash) throw new Error('A token needs the content hash of the draft');
 	if (!approver.includes('@')) throw new Error('A token needs the approver address');
-	if (input.decision !== 'approve' && input.decision !== 'reject') throw new Error('The decision is approve or reject');
+	if (!DECISIONS.includes(input.decision)) throw new Error('The decision is approve, reject or undo');
 	const hours = Math.min(Math.max(Number(opts.validHours ?? 168) || 168, 1), MAX_HOURS);
 	const exp = Math.floor((opts.now ?? new Date()).getTime() / 1000) + Math.round(hours * 3600);
 	const claims: TokenClaims = { draftId, contentHash, approver, decision: input.decision, exp };
@@ -87,7 +91,7 @@ export function verifyToken(key: string, token: unknown, opts: { now?: Date } = 
 		decision: raw.decision as Decision,
 		exp: Number(raw.exp),
 	};
-	if (!claims.draftId || !claims.contentHash || !claims.approver.includes('@') || !['approve', 'reject'].includes(claims.decision) || !Number.isFinite(claims.exp)) {
+	if (!claims.draftId || !claims.contentHash || !claims.approver.includes('@') || !DECISIONS.includes(claims.decision) || !Number.isFinite(claims.exp)) {
 		return { valid: false, reason: 'The token is incomplete', claims: null };
 	}
 	if (claims.exp * 1000 <= (opts.now ?? new Date()).getTime()) return { valid: false, reason: 'The link has expired', claims };
