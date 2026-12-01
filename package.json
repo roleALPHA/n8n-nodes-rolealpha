@@ -1,6 +1,6 @@
 {
   "name": "@rolealpha/n8n-nodes-rolealpha",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "n8n nodes for running AI agents whose roles, duties, deciders and guardrails live in roleALPHA",
   "keywords": [
     "n8n-community-node-package",
@@ -46,7 +46,8 @@
       "dist/nodes/RoleAlpha/RoleAlpha.node.js",
       "dist/nodes/ApprovalSeal/ApprovalSeal.node.js",
       "dist/nodes/RoleAlphaTrigger/RoleAlphaTrigger.node.js",
-      "dist/nodes/RoleAlphaWorkflowBuilder/RoleAlphaWorkflowBuilder.node.js"
+      "dist/nodes/RoleAlphaWorkflowBuilder/RoleAlphaWorkflowBuilder.node.js",
+      "dist/nodes/RoleAlphaSetup/RoleAlphaSetup.node.js"
     ]
   },
   "devDependencies": {

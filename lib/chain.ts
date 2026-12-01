@@ -13,6 +13,7 @@
  * from any store. Directus, Odoo, Zammad or a mailbox are all the same to the check.
  */
 
+import { createHash } from 'crypto';
 import { getRoleHolders, toStepSummary, type EntityRef, type GraphSource, type Relationship } from './graph';
 import { SCHEDULED_FREQUENCIES } from './schedule';
 import { namesCustomId, readBinding, readUndo, type N8nWorkflow } from './workflows';
@@ -579,4 +580,37 @@ export function chainReport(check: ChainCheck, lang: Language = 'en'): string {
 		for (const g of s.gaps) lines.push(`  - ${g.severity === 'error' ? '❌' : g.severity === 'warning' ? '⚠️' : 'ℹ️'} ${g.message}`);
 	}
 	return lines.join('\n');
+}
+
+// ---------------------------------------------------------------- only what changed
+
+/** What the gaps of a check are, independent of language and wording. */
+export function gapsFingerprint(check: Pick<ChainCheck, 'gaps'>): string {
+	const keys = check.gaps.map((g) => `${g.stepUuid ?? '-'}|${g.code}`).sort();
+	return createHash('sha256').update(keys.join('\n'), 'utf8').digest('hex').slice(0, 32);
+}
+
+export interface ChangedCheck {
+	/** `first`: never reported before and has gaps; `changed`: other gaps than last time; `fixed`: no gaps any more. */
+	since: 'first' | 'changed' | 'fixed';
+	check: ChainCheck;
+}
+
+/**
+ * Keeps only the checks whose gaps differ from the last report, so a daily run does not repeat
+ * itself. A value stream without gaps that was never reported stays quiet.
+ */
+export function onlyChanged(checks: ChainCheck[], seen: Record<string, string>): { changed: ChangedCheck[]; seen: Record<string, string> } {
+	const next = { ...seen };
+	const changed: ChangedCheck[] = [];
+	for (const check of checks) {
+		const key = check.valueStream?.uuid ?? '-';
+		const print = gapsFingerprint(check);
+		const before = seen[key];
+		next[key] = print;
+		if (before === print) continue;
+		if (before === undefined && check.gaps.length === 0) continue;
+		changed.push({ since: before === undefined ? 'first' : check.gaps.length === 0 ? 'fixed' : 'changed', check });
+	}
+	return { changed, seen: next };
 }
