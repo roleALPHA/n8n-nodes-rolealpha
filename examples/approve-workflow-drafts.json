@@ -11,7 +11,7 @@
         -460
       ],
       "parameters": {
-        "content": "## Approve workflow drafts\nThe links in the approval e-mail land here. A link carries a **signed one-time token**: it names the draft, the hash of its content, the person and the decision, and it expires. Nobody can change it or make one without the Approval Seal key, so the webhook can be public.\n\n**Opening** the link only shows a page with a button, so mail scanners that open links decide nothing. **The button** sends the token back; then roleALPHA is asked whether that person fills the deciding role of the governing step *right now* (fail-closed). A draft that changes Code nodes is checked against the code governing step instead; this is read from the draft itself, not from the link. Approve applies the draft only with exactly the content that was sent out, reject deletes it. Either way the draft is gone, so a link works once.",
+        "content": "## Approve workflow drafts\nThe links in the e-mails land here. A link carries a **signed one-time token**: it names the draft (or, for undo, the undo record), the hash of its content, the person and the decision, and it expires. Nobody can change it or make one without the Approval Seal key, so the webhook can be public.\n\n**Opening** the link only shows a page with a button, so mail scanners that open links decide nothing. **The button** sends the token back; then roleALPHA is asked whether that person fills the deciding role of the governing step *right now* (fail-closed). A draft that changes Code nodes is checked against the code governing step instead; this is read from the draft itself, not from the link. Approve applies the draft only with exactly the content that was sent out, reject deletes it. **Undo** takes back a change the builder applied by itself, only while nobody changed the workflow since. Either way the draft or record is gone, so a link works once.",
         "width": 640,
         "height": 340
       }
@@ -65,7 +65,7 @@
       ],
       "parameters": {
         "respondWith": "text",
-        "responseBody": "=<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Workflow draft</title><body style='font-family:system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem'><h1>{{ $json.decision === 'approve' ? 'Approve' : 'Reject' }} workflow draft {{ $json.draftId }}?</h1><p>For {{ $json.approver }}. Whether you may decide is checked when you confirm.</p><form method=post><input type=hidden name=token value='{{ $('Approval link').item.json.query.token }}'><button style='font-size:1.1rem;padding:.6rem 1.2rem'>{{ $json.decision === 'approve' ? 'Approve' : 'Reject' }}</button></form>",
+        "responseBody": "=<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Workflow change</title><body style='font-family:system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem'><h1>{{ $json.decision === 'approve' ? 'Approve' : $json.decision === 'undo' ? 'Undo' : 'Reject' }} {{ $json.decision === 'undo' ? 'the change kept in undo record' : 'workflow draft' }} {{ $json.draftId }}?</h1><p>For {{ $json.approver }}. Whether you may decide is checked when you confirm.</p><form method=post><input type=hidden name=token value='{{ $('Approval link').item.json.query.token }}'><button style='font-size:1.1rem;padding:.6rem 1.2rem'>{{ $json.decision === 'approve' ? 'Approve' : $json.decision === 'undo' ? 'Undo' : 'Reject' }}</button></form>",
         "options": {
           "responseHeaders": {
             "entries": [
@@ -206,7 +206,7 @@
         "operation": "checkApprover",
         "endpointUrl": "={{ $('Settings').first().json.endpointUrl }}",
         "organisation": "={{ $('Settings').first().json.organisation }}",
-        "step": "={{ $('Read draft').item.json.codeChanged ? $('Settings').first().json.codeGoverningStep : $('Settings').first().json.governingStep }}",
+        "step": "={{ $('Check link').item.json.decision === 'undo' ? $('Settings').first().json.governingStep : ($('Read draft').item.json.codeChanged ? $('Settings').first().json.codeGoverningStep : $('Settings').first().json.governingStep) }}",
         "actor": "={{ $('Check link').item.json.approver }}",
         "responsibilityOptions": {}
       },
@@ -314,7 +314,7 @@
       "type": "@rolealpha/n8n-nodes-rolealpha.roleAlphaWorkflowBuilder",
       "typeVersion": 1,
       "position": [
-        1560,
+        1780,
         200
       ],
       "parameters": {
@@ -340,7 +340,7 @@
       ],
       "parameters": {
         "respondWith": "text",
-        "responseBody": "={{ $json.error ? 'Nothing was changed: ' + $json.error : ($json.applied ? 'Applied: ' + $json.action + ' workflow ' + $json.workflowId + ($json.activated ? ' (active)' : ' (inactive, activate it in n8n)') : 'The draft was discarded.') }}",
+        "responseBody": "={{ $json.error ? 'Nothing was changed: ' + $json.error : $json.undone ? 'Taken back: the ' + $json.action + ' of workflow ' + $json.workflowId + '.' : ($json.applied ? 'Applied: ' + $json.action + ' workflow ' + $json.workflowId + ($json.activated ? ' (active)' : ' (inactive, activate it in n8n)') : 'The draft was discarded.') }}",
         "options": {}
       }
     },
@@ -381,6 +381,94 @@
         "operation": "readDraft",
         "draftId": "={{ $('Check link').item.json.draftId }}"
       }
+    },
+    {
+      "id": "586ebb8d-a939-5496-80e1-93b1f9bf09e6",
+      "name": "Undo link?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        400
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "289afa40-47fe-5757-820b-dfbeb08e232e",
+              "leftValue": "={{ $('Check link').item.json.decision }}",
+              "rightValue": "undo",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "08a14e9a-7e09-5b6e-8c23-46ad110c61a5",
+      "name": "Undo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1560,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c6247857-83d8-5fc9-865e-82913a68cc38",
+              "leftValue": "={{ $('Check link').item.json.decision }}",
+              "rightValue": "undo",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "05c8c4a5-97a0-5d8d-86b7-607a7c9e3346",
+      "name": "Undo change",
+      "type": "@rolealpha/n8n-nodes-rolealpha.roleAlphaWorkflowBuilder",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        400
+      ],
+      "parameters": {
+        "operation": "undo",
+        "undoId": "={{ $('Check link').item.json.undoId }}",
+        "appliedHash": "={{ $('Check link').item.json.contentHash }}"
+      },
+      "credentials": {
+        "n8nApi": {
+          "id": "",
+          "name": "n8n API"
+        }
+      },
+      "onError": "continueRegularOutput"
     }
   ],
   "connections": {
@@ -428,7 +516,7 @@
       "main": [
         [
           {
-            "node": "Read draft",
+            "node": "Undo link?",
             "type": "main",
             "index": 0
           }
@@ -493,7 +581,7 @@
         ],
         [
           {
-            "node": "Discard draft",
+            "node": "Undo?",
             "type": "main",
             "index": 0
           }
@@ -534,6 +622,53 @@
         [
           {
             "node": "Not valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Undo link?": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Undo?": {
+      "main": [
+        [
+          {
+            "node": "Undo change",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Discard draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Undo change": {
+      "main": [
+        [
+          {
+            "node": "Done",
             "type": "main",
             "index": 0
           }
