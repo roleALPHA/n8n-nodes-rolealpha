@@ -625,6 +625,91 @@ under the agent → *Context & Access*.
 Agent keys and webhook secrets are issued in the roleALPHA interface and shown only once.
 Store them nowhere except in these credentials.
 
+### Setting up the roleALPHA credential
+
+n8n talks to roleALPHA through a **service account** (*Funktionskonto*): a client of its own with a
+client ID and secret, not a person's login. Create one per n8n installation: every organisation
+runs its own n8n against its own tenant, and two installations never share an account.
+
+**1. In roleALPHA** (as tenant admin)
+
+1. **Allow external access.** Under *Settings → AI → External applications*, switch on **Allow
+   external applications**. While it is off, no service account gets access.
+2. **Release the data.** Under *Settings → AI → Data & knowledge*, release the modules the
+   workflows read, at least processes (value creation), roles, agents and policies. A module that
+   is not released is invisible to n8n, and *Detect Changes* fails instead of reporting nothing.
+3. **Create the account.** On the card **Service accounts** (same page), choose **New** and fill
+   in three fields:
+
+   | Field | Value |
+   |---|---|
+   | **Name** | How it appears in the log and in drafts, e.g. *n8n*. |
+   | **Acts for** | An agent or a person of the tenant. The account sees exactly what this agent or person may see. |
+   | **Roles** | What the account may do. *Observer* is enough to read: traversals, Check Chain. Proposing changes needs a role that allows drafts. |
+
+4. **Let it run agents** (only for the runner, *Start Run* and **Connect As: Agent**):
+   - Give one of its roles the right **Run AI agents** (`agent:run`).
+   - In the account's dialog, under **May run these agents**, pick the agents. Or tick **All
+     agents of this organisation, also future ones**, so a new agent runs without touching the
+     account.
+5. **Copy the access details.** After saving, roleALPHA shows them **once**: client ID, client
+   secret, token URL and MCP URL. Copy them straight into n8n (next part); only a fingerprint of
+   the secret is kept.
+
+**2. In n8n**
+
+1. Under *Credentials → Add credential*, choose **MCP OAuth2 API** and fill it in:
+
+   | Field | Value |
+   |---|---|
+   | **Use Dynamic Client Registration** | off |
+   | **Grant Type** | *Client Credentials* |
+   | **Access Token URL** | the token URL from roleALPHA, e.g. `https://rolealpha.app/api/auth/oauth/token` |
+   | **Client ID**, **Client Secret** | from roleALPHA |
+   | **Scope** | empty |
+   | **Authentication** | *Header* (*Body* works too) |
+
+2. **Save.** n8n fetches a token itself and renews it every 60 minutes.
+3. **In every roleALPHA node** (and in *Settings* of the example workflows):
+   - **MCP Endpoint URL**: the MCP URL from roleALPHA (default `https://rolealpha.app/api/mcp`).
+   - **Organisation**: the name or ID of the tenant.
+   - The credential: the one just made.
+
+The same credential serves both: **Function Account** reads with the account's own view;
+**Connect As: Agent** swaps it for a run token of one agent. That swap needs exactly this kind
+of credential (*Client Credentials*), and the nodes refuse any other.
+
+**Checking it.** Run a **roleALPHA → Agent → List Agents** node once:
+- It lists the agents of the tenant: the credential works.
+- n8n reports *"The client is not authorized …"*: the account is deactivated, *Allow external
+  applications* is off, or the agent or person it acts for was deleted.
+- HTTP 503 *"The installation of this organisation is not responding"*: nothing is wrong with the
+  account, roleALPHA is briefly unreachable. Turn on *Retry On Fail*.
+
+**Changing the secret without downtime.**
+1. Create **New secret** on the account; the old one keeps working.
+2. Enter the new one in the n8n credential.
+3. **Revoke** the old one; revoking takes effect at once.
+
+Service accounts are not part of a tenant backup: after a restore, create the account again.
+
+**The other credentials**
+
+- **roleALPHA Agent Keys API** (optional, only for the source *Agent Keys*):
+  - Each agent's keys are under the agent → tab *Context & access* → **Agent access keys**.
+  - **Data Node URL** is the host shown there under *Connection*.
+  - **Agent Keys** is `{"<agent uuid>": "agt_…"}`.
+- **roleALPHA Webhook API** (for the *roleALPHA Trigger*):
+  1. Under the agent → *Context & access* → **Context webhooks**, register the production URL of
+     the trigger node.
+  2. Paste the signing secret roleALPHA shows once into the credential.
+- **Approval Seal API**:
+  - A random key of at least 32 characters, e.g. from `openssl rand -base64 48`.
+  - Keep it in this credential only: whoever has it can make approval links.
+- **n8n API** (for the Workflow Builder):
+  - An API key from *Settings → n8n API* of this n8n.
+  - As base URL, `http://localhost:5678/api/v1` works when the nodes run in the same instance.
+
 ## Settings
 
 The runner reads its limits from a table with the columns `scope, target, key, value`. A row
